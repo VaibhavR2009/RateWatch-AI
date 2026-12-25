@@ -1,0 +1,158 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — RateWatch AI{% endblock %}
+{% block content %}
+{% if msg %}<div class="alert alert-ok">{{ msg }}</div>{% endif %}
+{% if err %}<div class="alert alert-err">{{ err }}</div>{% endif %}
+
+<div class="stats">
+  <div class="stat">
+    <div class="label">Monitored Sites</div>
+    <div class="value">{{ site_cards|length }}</div>
+  </div>
+  <div class="stat">
+    <div class="label">Free-Tier API Today</div>
+    <div class="value">{{ usage.requests }} / {{ max_rpd }}</div>
+  </div>
+  <div class="stat">
+    <div class="label">SMTP Delivery</div>
+    <div class="value" style="font-size:16px;">{{ "Live SMTP" if smtp_enabled else "Outbox Preview" }}</div>
+  </div>
+  <div class="stat">
+    <div class="label">Actions</div>
+    <div style="margin-top:6px;">
+      <form method="post" action="/run-due" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn-sm">Run Due Checks Now</button>
+      </form>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <h3>Add Regulatory Website(s) &amp; Notification Email</h3>
+  <p class="muted">Enter one or many official HTTPS URLs (one per line) plus your email. RateWatch AI immediately discovers current rates &amp; posting dates, then monitors automatically.</p>
+  <form method="post" action="/sites/add">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="grid-2">
+      <div>
+        <label for="urls_text">Official Website URL(s) — one per line</label>
+        <textarea id="urls_text" name="urls_text" rows="4" required placeholder="https://erd.dli.mt.gov/work-comp-regulations/insurance-compliance/work-comp-surcharges/&#10;https://labor.mo.gov/dwc/employers/sif-surcharge&#10;https://fwciga.org/assessments/"></textarea>
+      </div>
+      <div>
+        <label for="emails_text">Alert Recipient Email(s) — comma-separated</label>
+        <input type="text" id="emails_text" name="emails_text" placeholder="compliance@company.com">
+        <label for="display_name">Optional Friendly Name (single URL only)</label>
+        <input type="text" id="display_name" name="display_name" placeholder="e.g., Montana Work Comp Surcharges">
+        <div style="margin-top: 14px;">
+          <button type="submit">Add &amp; Start AI Discovery</button>
+        </div>
+      </div>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <h3>Monitored Websites</h3>
+  {% if not site_cards %}
+  <p class="muted">No websites added yet. Paste your URLs above to kick off automatic discovery.</p>
+  {% else %}
+  <table>
+    <thead>
+      <tr>
+        <th>Program / Agency</th>
+        <th>State</th>
+        <th>Current Rates</th>
+        <th>Next Check / Window</th>
+        <th>Subscribers</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for item in site_cards %}
+      {% set s = item.site %}
+      {% set snap = item.snapshot %}
+      <tr>
+        <td>
+          <strong><a href="/sites/{{ s.id }}">{{ s.display_name or s.url }}</a></strong><br>
+          <span class="muted">{{ s.url }}</span>
+          {% if s.last_error %}<br><span style="color:#991b1b;font-size:12px;">Last error: {{ s.last_error }}</span>{% endif %}
+        </td>
+        <td><span class="badge badge-{{ s.state.value }}">{{ s.state.value }}</span></td>
+        <td>
+          {% if snap and snap.analysis.rates %}
+            {% for r in snap.analysis.rates[:3] %}
+              <div><strong>{{ r.rate_name }}:</strong> {{ r.rate_value }} <span class="muted">({{ r.effective_start or "current" }})</span></div>
+            {% endfor %}
+            {% if snap.analysis.rates|length > 3 %}
+              <div class="muted">+ {{ snap.analysis.rates|length - 3 }} more&hellip;</div>
+            {% endif %}
+          {% elif snap %}
+            <span class="muted">{{ snap.analysis.assessment_status.value }}</span>
+          {% else %}
+            <span class="muted">Pending initial AI analysis&hellip;</span>
+          {% endif %}
+        </td>
+        <td>
+          <strong>{{ s.next_check_at or "Pending" }}</strong><br>
+          {% if s.watch_window_start %}
+            <span class="muted">Window: {{ s.watch_window_start }} &rarr; {{ s.watch_window_end }}</span>
+          {% else %}
+            <span class="muted">Every {{ s.periodic_check_days }}d (zero-LLM hash check)</span>
+          {% endif %}
+        </td>
+        <td>
+          {% for email in s.subscribers %}
+            <div>{{ email }}</div>
+          {% else %}
+            <span class="muted">None</span>
+          {% endfor %}
+        </td>
+        <td><a class="btn btn-sm" href="/sites/{{ s.id }}">Inspect</a></td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <h3>Recent Discoveries &amp; Rate Changes</h3>
+    {% if not recent_events %}
+      <p class="muted">No events recorded yet.</p>
+    {% else %}
+      <table>
+        <thead><tr><th>Time (UTC)</th><th>Site</th><th>Event</th></tr></thead>
+        <tbody>
+          {% for ev in recent_events %}
+          <tr>
+            <td class="muted">{{ ev.detected_at[:19] }}</td>
+            <td><a href="/sites/{{ ev.site_id }}">#{{ ev.site_id }}</a></td>
+            <td><strong>{{ ev.category }}</strong>: {{ ev.summary[:160] }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  </div>
+  <div class="card">
+    <h3>Security &amp; Operations Audit Log</h3>
+    {% if not audit_logs %}
+      <p class="muted">No audit entries yet.</p>
+    {% else %}
+      <table>
+        <thead><tr><th>Time (UTC)</th><th>Type</th><th>Message</th></tr></thead>
+        <tbody>
+          {% for log in audit_logs %}
+          <tr>
+            <td class="muted">{{ log.created_at[:19] }}</td>
+            <td><code>{{ log.event_type }}</code></td>
+            <td>{{ log.message[:140] }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

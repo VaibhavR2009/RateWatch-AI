@@ -1,0 +1,136 @@
+{% extends "base.html" %}
+{% block title %}{{ site.display_name or site.url }} — RateWatch AI{% endblock %}
+{% block content %}
+<p><a href="/">&larr; Back to Dashboard</a></p>
+{% if msg %}<div class="alert alert-ok">{{ msg }}</div>{% endif %}
+{% if err %}<div class="alert alert-err">{{ err }}</div>{% endif %}
+
+<div class="card">
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+    <div>
+      <h2 style="margin-bottom:4px;">{{ site.display_name or site.url }}</h2>
+      <div class="muted">{{ site.entity_name }} &bull; {{ site.jurisdiction }} &bull; <a href="{{ site.url }}" target="_blank" rel="noopener noreferrer">{{ site.url }}</a></div>
+    </div>
+    <div>
+      <span class="badge badge-{{ site.state.value }}">{{ site.state.value }}</span>
+      <form class="inline-form" method="post" action="/sites/{{ site.id }}/analyze">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn-sm">Re-Analyze Now</button>
+      </form>
+      <form class="inline-form" method="post" action="/sites/{{ site.id }}/toggle-pause">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn-secondary btn-sm">{{ "Resume" if site.state.value == "PAUSED" else "Pause" }}</button>
+      </form>
+      <form class="inline-form" method="post" action="/sites/{{ site.id }}/delete">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn-danger btn-sm">Delete</button>
+      </form>
+    </div>
+  </div>
+  {% if latest %}
+  <p style="margin-top:14px;background:#f9fafb;padding:12px;border-radius:6px;border:1px solid #e5e7eb;">
+    {{ latest.analysis.executive_summary }}
+  </p>
+  {% endif %}
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <h3>Automated Watch Schedule</h3>
+    <table>
+      <tr><th>Schedule Type</th><td>{{ site.schedule_type.value }} ({{ site.recurrence.value }})</td></tr>
+      <tr><th>Watch Window</th><td>{% if site.watch_window_start %}{{ site.watch_window_start }} &rarr; {{ site.watch_window_end }}{% else %}Event-driven / every {{ site.periodic_check_days }} days{% endif %}</td></tr>
+      <tr><th>Next Due Check</th><td><strong>{{ site.next_check_at or "Pending" }}</strong></td></tr>
+      <tr><th>Confidence</th><td>{{ site.schedule_confidence }}</td></tr>
+      <tr><th>Evidence / Reasoning</th><td>{{ site.schedule_reasoning or "-" }}</td></tr>
+      <tr><th>Last Checked (UTC)</th><td>{{ site.last_checked_at or "Never" }}</td></tr>
+    </table>
+  </div>
+
+  <div class="card">
+    <h3>Alert Subscribers</h3>
+    {% if site.subscribers %}
+    <table>
+      <tbody>
+        {% for email in site.subscribers %}
+        <tr>
+          <td>{{ email }}</td>
+          <td style="text-align:right;">
+            <form class="inline-form" method="post" action="/sites/{{ site.id }}/subscribers/remove">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <input type="hidden" name="email" value="{{ email }}">
+              <button type="submit" class="btn-secondary btn-sm">Remove</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="muted">No email subscribers attached to this site yet.</p>
+    {% endif %}
+    <form method="post" action="/sites/{{ site.id }}/subscribers/add" style="margin-top:12px;display:flex;gap:8px;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="email" name="email" required placeholder="Add subscriber email">
+      <button type="submit" class="btn-sm">Add</button>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <h3>Extracted Current Rates ({{ latest.analysis.rates|length if latest else 0 }})</h3>
+  {% if latest and latest.analysis.rates %}
+  <table>
+    <thead>
+      <tr>
+        <th>Rate / Surcharge Name</th>
+        <th>Value</th>
+        <th>Effective Period</th>
+        <th>Applies To</th>
+        <th>Notes &amp; Source</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in latest.analysis.rates %}
+      <tr>
+        <td><strong>{{ r.rate_name }}</strong></td>
+        <td style="font-weight:700;color:#0f4c81;">{{ r.rate_value }}</td>
+        <td>{{ r.effective_start or "N/A" }}{% if r.effective_end %} &rarr; {{ r.effective_end }}{% endif %}</td>
+        <td>{{ r.applies_to or "-" }}</td>
+        <td>
+          {{ r.notes }}
+          {% if r.source_url %}<div><a href="{{ r.source_url }}" target="_blank" rel="noopener noreferrer">Official source</a></div>{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if latest.analysis.historical_summary %}
+  <p class="muted" style="margin-top:12px;"><strong>Historical Context:</strong> {{ latest.analysis.historical_summary }}</p>
+  {% endif %}
+  {% else %}
+  <p class="muted">No rates extracted yet.</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h3>Change &amp; Notification History</h3>
+  {% if events %}
+  <table>
+    <thead><tr><th>Detected (UTC)</th><th>Category</th><th>Summary</th><th>Email Status</th></tr></thead>
+    <tbody>
+      {% for ev in events %}
+      <tr>
+        <td class="muted">{{ ev.detected_at[:19] }}</td>
+        <td><code>{{ ev.category }}</code></td>
+        <td>{{ ev.summary }}</td>
+        <td class="muted">{{ "Sent" if ev.notified else "Preview/Pending" }} &mdash; {{ ev.notification_details }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p class="muted">No change events yet.</p>
+  {% endif %}
+</div>
+{% endblock %}

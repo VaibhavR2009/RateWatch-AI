@@ -1,0 +1,4 @@
+# Test regulatory websites for RateWatch AI
+https://erd.dli.mt.gov/work-comp-regulations/insurance-compliance/work-comp-surcharges/
+https://labor.mo.gov/dwc/employers/sif-surcharge
+https://fwciga.org/assessments/

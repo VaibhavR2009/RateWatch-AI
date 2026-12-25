@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Sign In — RateWatch AI{% endblock %}
+{% block content %}
+<div class="card" style="max-width: 460px; margin: 48px auto;">
+  <h2>Local Dashboard Sign In</h2>
+  <p class="muted">This dashboard runs strictly on <code>127.0.0.1</code> (localhost). Enter the access token shown in your terminal or stored in <code>data/.ui_token</code>.</p>
+  {% if error %}
+  <div class="alert alert-err">{{ error }}</div>
+  {% endif %}
+  <form method="post" action="/login">
+    <label for="token">Local Access Token</label>
+    <input type="password" id="token" name="token" required autofocus placeholder="Paste access token">
+    <div style="margin-top: 14px;">
+      <button type="submit">Unlock Dashboard</button>
+    </div>
+  </form>
+</div>
+{% endblock %}
