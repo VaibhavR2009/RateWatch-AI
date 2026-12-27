@@ -16,6 +16,7 @@ from ratewatch.models import (
     ChangeVerificationResult,
     MonitoredSite,
     SiteAnalysisResult,
+    TrendReport,
 )
 from ratewatch.security.files import restrict_file_permissions
 from ratewatch.security.sanitize import (
@@ -80,7 +81,131 @@ def _render_rates_plain(analysis: SiteAnalysisResult) -> str:
             + (f" | Applies to: {r.applies_to}" if r.applies_to else "")
             + (f" | Source: {r.source_url}" if r.source_url else "")
         )
+        if r.verbatim_excerpt:
+            lines.append(f"      Exact excerpt: \"{r.verbatim_excerpt}\"")
     return "\n".join(lines)
+
+
+def _render_verbatim_html(analysis: SiteAnalysisResult) -> str:
+    verbatim = (analysis.official_announcement_verbatim or "").strip()
+    if not verbatim:
+        excerpts = [f"{r.rate_name}: {r.verbatim_excerpt}" for r in analysis.rates if r.verbatim_excerpt]
+        verbatim = "\n".join(excerpts)
+    if not verbatim:
+        return ""
+    src = analysis.verbatim_source_url or (analysis.tracked_urls[0] if analysis.tracked_urls else "")
+    verified_badge = (
+        "<span style='display:inline-block;background:#dcfce7;color:#166534;font-size:11px;font-weight:700;"
+        "padding:2px 8px;border-radius:999px;margin-left:8px;'>VERBATIM VERIFIED</span>"
+        if analysis.verbatim_verified
+        else ""
+    )
+    src_line = (
+        f"<div style='margin-top:8px;font-size:12px;color:#4b5563;'>Source: "
+        f"<a href='{escape_html(src)}'>{escape_html(src)}</a></div>"
+        if src.startswith(("https://", "http://"))
+        else ""
+    )
+    return (
+        "<h3 style='margin-top:20px;'>Exact Official Wording (Unmodified Agency Text)"
+        f"{verified_badge}</h3>"
+        "<blockquote style='margin:8px 0 14px;padding:12px 16px;background:#f8fafc;"
+        "border-left:4px solid #334155;border-radius:4px;font-family:Georgia,serif;"
+        "font-size:13px;color:#1e293b;white-space:pre-wrap;'>"
+        f"{escape_html(verbatim)}"
+        "</blockquote>"
+        f"{src_line}"
+    )
+
+
+def _render_verbatim_plain(analysis: SiteAnalysisResult) -> str:
+    verbatim = (analysis.official_announcement_verbatim or "").strip()
+    if not verbatim:
+        excerpts = [f"{r.rate_name}: {r.verbatim_excerpt}" for r in analysis.rates if r.verbatim_excerpt]
+        verbatim = "\n".join(excerpts)
+    if not verbatim:
+        return ""
+    tag = " [VERBATIM VERIFIED]" if analysis.verbatim_verified else ""
+    src = analysis.verbatim_source_url or ""
+    return (
+        f"\nEXACT OFFICIAL WORDING{tag}:\n"
+        "------------------------------------------------------------\n"
+        f"{verbatim}\n"
+        "------------------------------------------------------------\n"
+        + (f"Verbatim Source: {src}\n" if src else "")
+    )
+
+
+def _render_trend_html(trend: TrendReport | None) -> str:
+    if trend is None:
+        return ""
+    metric_rows = []
+    for m in trend.key_metrics:
+        metric_rows.append(
+            "<tr>"
+            f"<td style='padding:7px;border:1px solid #d1d5db;'><strong>{escape_html(m.rate_name)}</strong></td>"
+            f"<td style='padding:7px;border:1px solid #d1d5db;'>{escape_html(m.previous_value)}</td>"
+            f"<td style='padding:7px;border:1px solid #d1d5db;font-weight:bold;color:#0f4c81;'>{escape_html(m.current_value)}</td>"
+            f"<td style='padding:7px;border:1px solid #d1d5db;'>{escape_html(m.delta_description)}</td>"
+            f"<td style='padding:7px;border:1px solid #d1d5db;'>{escape_html(m.historical_min)} &ndash; {escape_html(m.historical_max)} ({m.data_points_analyzed} pts)</td>"
+            "</tr>"
+        )
+    metrics_table = (
+        "<table style='border-collapse:collapse;width:100%;font-size:12px;margin:10px 0;'>"
+        "<thead><tr style='background:#eef2ff;text-align:left;'>"
+        "<th style='padding:7px;border:1px solid #d1d5db;'>Rate Series</th>"
+        "<th style='padding:7px;border:1px solid #d1d5db;'>Prior</th>"
+        "<th style='padding:7px;border:1px solid #d1d5db;'>Current</th>"
+        "<th style='padding:7px;border:1px solid #d1d5db;'>Change / Delta</th>"
+        "<th style='padding:7px;border:1px solid #d1d5db;'>Historical Range</th>"
+        "</tr></thead><tbody>"
+        + "".join(metric_rows)
+        + "</tbody></table>"
+    ) if metric_rows else ""
+
+    obs_html = (
+        "<ul style='margin:8px 0;padding-left:20px;font-size:13px;'>"
+        + "".join(f"<li>{escape_html(o)}</li>" for o in trend.historical_observations)
+        + "</ul>"
+    ) if trend.historical_observations else ""
+
+    outlook_html = (
+        f"<p style='font-size:13px;color:#374151;margin-top:8px;'><strong>Outlook:</strong> {escape_html(trend.outlook_note)}</p>"
+        if trend.outlook_note
+        else ""
+    )
+
+    return (
+        "<div style='background:#f5f3ff;border:1px solid #ddd6fe;border-left:4px solid #4f46e5;"
+        "border-radius:6px;padding:14px 16px;margin:18px 0;'>"
+        "<h3 style='margin:0 0 6px;color:#312e81;'>Historical Trend Report (Gemini &bull; Supabase History)</h3>"
+        f"<p style='margin:0 0 8px;font-weight:700;color:#1e1b4b;'>{escape_html(trend.headline)} "
+        f"<span style='display:inline-block;background:#e0e7ff;color:#3730a3;font-size:11px;padding:2px 8px;"
+        f"border-radius:999px;margin-left:6px;text-transform:uppercase;'>{escape_html(trend.direction.replace('_', ' '))}</span></p>"
+        f"<p style='margin:0 0 10px;font-size:13px;color:#1f2937;'>{escape_html(trend.executive_brief)}</p>"
+        f"{metrics_table}{obs_html}{outlook_html}"
+        "</div>"
+    )
+
+
+def _render_trend_plain(trend: TrendReport | None) -> str:
+    if trend is None:
+        return ""
+    lines = [
+        "\nHISTORICAL TREND REPORT (Gemini + Supabase History):",
+        f"  Headline:  {trend.headline} [{trend.direction.upper()}]",
+        f"  Brief:     {trend.executive_brief}",
+    ]
+    for m in trend.key_metrics:
+        lines.append(
+            f"  - {m.rate_name}: {m.previous_value} -> {m.current_value} | {m.delta_description} "
+            f"(Min–Max: {m.historical_min}–{m.historical_max}, {m.data_points_analyzed} pts)"
+        )
+    for obs in trend.historical_observations:
+        lines.append(f"  * {obs}")
+    if trend.outlook_note:
+        lines.append(f"  Outlook:   {trend.outlook_note}")
+    return "\n".join(lines) + "\n"
 
 
 class EmailNotifier:
@@ -261,8 +386,9 @@ class EmailNotifier:
             f"  Entity:  {analysis.entity_name} ({analysis.jurisdiction})\n"
             f"  URL:     {site.url}\n"
             f"  Status:  {analysis.assessment_status.value}\n\n"
-            f"EXECUTIVE SUMMARY:\n{analysis.executive_summary}\n\n"
-            f"CURRENT EXTRACTED RATES:\n{_render_rates_plain(analysis)}\n\n"
+            f"EXECUTIVE BRIEF:\n{analysis.executive_summary}\n\n"
+            f"CURRENT EXTRACTED RATES:\n{_render_rates_plain(analysis)}\n"
+            f"{_render_verbatim_plain(analysis)}\n"
             f"AUTOMATED MONITORING SCHEDULE:\n"
             f"  State:     {site.state.value}\n"
             f"  Schedule:  {schedule_line}\n"
@@ -279,9 +405,11 @@ class EmailNotifier:
             "</div>"
             f"<p><strong>Official URL:</strong> <a href='{escape_html(site.url)}'>{escape_html(site.url)}</a><br>"
             f"<strong>Assessment Status:</strong> {escape_html(analysis.assessment_status.value)}</p>"
+            "<h3>Executive Brief</h3>"
             f"<p style='background:#f9fafb;padding:12px;border-radius:6px;border:1px solid #e5e7eb;'>{escape_html(analysis.executive_summary)}</p>"
             "<h3>Current Rates Found</h3>"
             f"{_render_rates_html_table(analysis)}"
+            f"{_render_verbatim_html(analysis)}"
             "<h3>Automated Next-Check Schedule</h3>"
             f"<p><strong>State:</strong> {escape_html(site.state.value)}<br>"
             f"<strong>Schedule:</strong> {escape_html(schedule_line)}<br>"
@@ -306,8 +434,9 @@ class EmailNotifier:
         new_analysis: SiteAnalysisResult,
         diff: ChangeVerificationResult,
         recipients: list[str],
+        trend_report: TrendReport | None = None,
     ) -> EmailDeliveryResult:
-        """Send an urgent, clear alert whenever official assessment/surcharge rates update."""
+        """Send an alert with: (1) Executive Brief + Diff, (2) Exact Official Wording, (3) Historical Trend Report."""
         label = site.display_name or new_analysis.program_name or site.url
         subject = f"[RateWatch AI] RATE UPDATE DETECTED: {label}"
 
@@ -352,32 +481,41 @@ class EmailNotifier:
             f"RATE UPDATE DETECTED for {label}\n"
             f"Entity: {new_analysis.entity_name} ({new_analysis.jurisdiction})\n"
             f"URL:    {site.url}\n\n"
-            f"WHAT CHANGED:\n{diff.summary}\n\n"
-            "CHANGE DETAILS:\n"
+            f"1. EXECUTIVE BRIEF:\n{diff.summary}\n"
+            + (f"   {new_analysis.executive_summary}\n" if new_analysis.executive_summary else "")
+            + "\nBEFORE vs. AFTER CHANGES:\n"
             + ("\n".join(change_lines_plain) or "  (See updated rates below)")
-            + f"\n\nUPDATED CURRENT RATES:\n{_render_rates_plain(new_analysis)}\n\n"
+            + f"\n\nUPDATED CURRENT RATES:\n{_render_rates_plain(new_analysis)}\n"
+            + f"{_render_verbatim_plain(new_analysis)}"
+            + f"{_render_trend_plain(trend_report)}\n"
             f"NEXT MONITORING WINDOW:\n{next_schedule_text}\n"
             f"Schedule Basis: {site.schedule_reasoning}\n"
         )
 
         html_body = (
-            "<!doctype html><html><body style='font-family:Segoe UI,Arial,sans-serif;color:#111827;line-height:1.5;max-width:760px;margin:auto;padding:20px;'>"
+            "<!doctype html><html><body style='font-family:Segoe UI,Arial,sans-serif;color:#111827;line-height:1.5;max-width:780px;margin:auto;padding:20px;'>"
             "<div style='border-left:4px solid #b45309;background:#fffbeb;padding:12px 16px;border-radius:4px;margin-bottom:18px;'>"
             f"<h2 style='margin:0;color:#92400e;'>Rate Update Detected: {escape_html(label)}</h2>"
             f"<p style='margin:4px 0 0;color:#78350f;'>{escape_html(new_analysis.entity_name)} &bull; {escape_html(new_analysis.jurisdiction)}</p>"
             "</div>"
             f"<p><strong>Official URL:</strong> <a href='{escape_html(site.url)}'>{escape_html(site.url)}</a></p>"
-            f"<p><strong>Summary of Changes:</strong> {escape_html(diff.summary)}</p>"
+            "<h3>Executive Brief</h3>"
+            f"<p style='background:#f9fafb;padding:12px;border-radius:6px;border:1px solid #e5e7eb;'>"
+            f"<strong>What Changed:</strong> {escape_html(diff.summary)}"
+            + (f"<br><span style='color:#4b5563;'>{escape_html(new_analysis.executive_summary)}</span>" if new_analysis.executive_summary else "")
+            + "</p>"
             "<h3>Before vs. After Comparison</h3>"
             f"{changes_table_html}"
             "<h3>Full Current Rates</h3>"
             f"{_render_rates_html_table(new_analysis)}"
+            f"{_render_verbatim_html(new_analysis)}"
+            f"{_render_trend_html(trend_report)}"
             "<h3>Monitoring Status Updated</h3>"
             f"<p style='background:#ecfdf5;border:1px solid #a7f3d0;padding:10px 14px;border-radius:6px;color:#065f46;'>"
             f"{escape_html(next_schedule_text)}</p>"
             f"<p style='font-size:13px;color:#4b5563;'><strong>Schedule Reasoning:</strong> {escape_html(site.schedule_reasoning)}</p>"
             "<hr style='border:none;border-top:1px solid #e5e7eb;margin:20px 0;'>"
-            "<p style='font-size:12px;color:#6b7280;'>Sent automatically by RateWatch AI. Verify official rate orders via the agency URLs above.</p>"
+            "<p style='font-size:12px;color:#6b7280;'>Sent automatically by RateWatch AI. Historical trend analysis is powered by past rate records stored in Supabase; verify official rate orders via the agency URLs above.</p>"
             "</body></html>"
         )
         return self._dispatch(

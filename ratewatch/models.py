@@ -73,10 +73,30 @@ class RateItem(BaseModel):
         default="",
         description="Important factual conditions, caps, statutory citations, or collection details.",
     )
+    verbatim_excerpt: str = Field(
+        default="",
+        description=(
+            "EXACT word-for-word sentence, line, or table row copied directly from the official webpage "
+            "or PDF stating this rate and effective date. Do NOT paraphrase."
+        ),
+    )
     source_url: str = Field(
         default="",
         description="Exact webpage or PDF URL where this rate was directly verified.",
     )
+
+
+class HistoricalRatePoint(BaseModel):
+    """A historical (past-year) rate entry extracted from archive tables on the official website."""
+
+    rate_name: str = Field(description="Name of the assessment/surcharge.")
+    rate_value: str = Field(description="Published rate text for that historical period (e.g., '1.0%', '0.005812').")
+    numeric_value: Optional[float] = Field(default=None)
+    unit: Literal["percent", "dollars", "per_policy", "millage", "other"] = Field(default="percent")
+    effective_start: Optional[str] = Field(default=None, description="Start date YYYY-MM-DD or year (e.g. '2024-07-01').")
+    effective_end: Optional[str] = Field(default=None, description="End date YYYY-MM-DD if known.")
+    applies_to: str = Field(default="")
+    source_url: str = Field(default="")
 
 
 class PostingSchedule(BaseModel):
@@ -156,6 +176,29 @@ class SiteAnalysisResult(BaseModel):
         default="",
         description="Brief factual summary of prior years/cycles mentioned on the site (useful to infer cadence).",
     )
+    historical_rates: list[HistoricalRatePoint] = Field(
+        default_factory=list,
+        description=(
+            "Up to 15 prior-year/historical rate entries explicitly published on the site or archive tables "
+            "(used to seed multi-year trend reports in Supabase)."
+        ),
+    )
+    official_announcement_verbatim: str = Field(
+        default="",
+        description=(
+            "EXACT word-for-word official wording (1-3 key paragraphs or rate notice block, up to ~1800 chars) "
+            "copied VERBATIM from the official webpage or PDF announcing the current assessment/surcharge rates. "
+            "NEVER paraphrase or rewrite."
+        ),
+    )
+    verbatim_source_url: str = Field(
+        default="",
+        description="Exact webpage or PDF URL containing official_announcement_verbatim.",
+    )
+    verbatim_verified: bool = Field(
+        default=False,
+        description="Set programmatically to True when exact wording is verified against the raw fetched document.",
+    )
     schedule: PostingSchedule = Field(default_factory=PostingSchedule)
     tracked_urls: list[str] = Field(
         default_factory=list,
@@ -163,8 +206,65 @@ class SiteAnalysisResult(BaseModel):
     )
     executive_summary: str = Field(
         default="",
-        description="Clear 2-4 sentence summary of current rates, effective period, and next expected posting.",
+        description="Clear 2-4 sentence brief summarizing current rates, effective period, and next expected posting.",
     )
+
+
+class TrendMetric(BaseModel):
+    """Multi-year statistical comparison for one rate series."""
+
+    rate_name: str
+    previous_value: str = ""
+    current_value: str = ""
+    delta_description: str = Field(
+        default="",
+        description="Exact change vs prior cycle (e.g., '+0.25 percentage points (+11.1% YoY)' or 'Unchanged at 3.0% cap').",
+    )
+    historical_min: str = ""
+    historical_max: str = ""
+    data_points_analyzed: int = 0
+    direction: Literal["increasing", "decreasing", "stable", "reinstated", "suspended", "insufficient_history"] = "stable"
+
+
+class TrendReport(BaseModel):
+    """Gemini-generated multi-year trend report grounded in Supabase historical rate records."""
+
+    headline: str = Field(description="Crisp 1-sentence trend takeaway for compliance leadership.")
+    direction: Literal[
+        "increasing", "decreasing", "stable", "reinstated", "suspended", "mixed", "insufficient_history"
+    ] = Field(default="insufficient_history")
+    executive_brief: str = Field(
+        description="Concise 2-4 sentence analytical brief explaining multi-year trajectory, YoY delta, and budget/compliance impact."
+    )
+    key_metrics: list[TrendMetric] = Field(default_factory=list)
+    historical_observations: list[str] = Field(
+        default_factory=list,
+        description="3-5 factual bullet observations grounded strictly in historical records.",
+    )
+    outlook_note: str = Field(
+        default="",
+        description="Factual forward-looking note grounded in stated statutory formulas, caps, or board schedules.",
+    )
+    records_analyzed: int = 0
+
+
+class RateHistoryRecord(BaseModel):
+    """Single stored time-series rate record from Supabase/SQLite rate_history."""
+
+    id: int = 0
+    site_id: int
+    snapshot_id: Optional[int] = None
+    captured_at: str = ""
+    rate_name: str
+    rate_value: str
+    numeric_value: Optional[float] = None
+    unit: str = "percent"
+    effective_start: Optional[str] = None
+    effective_end: Optional[str] = None
+    applies_to: str = ""
+    verbatim_excerpt: str = ""
+    source_url: str = ""
+    is_historical_backfill: bool = False
 
 
 class RateChangeItem(BaseModel):
@@ -238,7 +338,7 @@ class SiteSnapshot(BaseModel):
 
 
 class ChangeEvent(BaseModel):
-    """Recorded material change event and notification status."""
+    """Recorded material change event, exact official wording, trend report, and notification status."""
 
     id: int
     site_id: int
@@ -248,6 +348,9 @@ class ChangeEvent(BaseModel):
     category: str
     summary: str
     changes: list[RateChangeItem] = Field(default_factory=list)
+    exact_verbatim_wording: str = ""
+    verbatim_source_url: str = ""
+    trend_report: Optional[TrendReport] = None
     notified: bool = False
     notification_details: str = ""
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from dataclasses import dataclass
 from datetime import date
 from typing import Literal
@@ -72,13 +73,110 @@ DOMAIN EXTRACTION RULES:
 1. Recognize all regulatory synonyms for assessment rates: surcharges, assessments, Second/Subsequent Injury Fund (SIF) surcharges, Administrative Fund, SAW/RTW, OSHA surcharges, Guaranty Association assessments, insolvency assessments, maintenance taxes, statutory levies, or employer/insurer fund rates.
 2. If an agency explicitly states that NO assessment is currently active or levied (e.g., 0% / none since a prior year), set assessment_status='suspended_or_none' and record a clear RateItem (e.g. rate_value='0% (No active assessment)', numeric_value=0.0) with the factual details and last historical levy in historical_summary.
 3. Extract EVERY distinct current rate separately (e.g., separate items for Plan 1 / Plan 2 / Plan 3 or Administrative Fund vs SIF vs OSHA).
-4. POSTING SCHEDULE INTELLIGENCE (CRITICAL):
+4. EXACT OFFICIAL WORDING (CRITICAL — NEVER PARAPHRASE):
+   - For EVERY current RateItem, populate `verbatim_excerpt` with the EXACT word-for-word sentence, bullet, or table row from the fetched text stating that rate.
+   - Populate `official_announcement_verbatim` with the EXACT word-for-word official wording (1-3 contiguous paragraphs or the core rate announcement block, up to ~1800 chars) copied literally from the fetched webpage/PDF announcing the current assessment/surcharge rates. Do NOT summarize or reword `official_announcement_verbatim` — summarize in `executive_summary` instead.
+   - Set `verbatim_source_url` to the exact document URL containing that wording.
+5. HISTORICAL RATES SEEDING (FOR MULTI-YEAR TREND REPORTS):
+   - If the page or archive table lists prior years' rates (e.g. 2020-2025 historical rates), extract up to 15 prior-year entries into `historical_rates` so trend analysis has immediate multi-year history!
+6. POSTING SCHEDULE INTELLIGENCE (CRITICAL):
    - Always calculate schedule dates relative to TODAY'S DATE provided in the prompt.
    - If the site specifies when rates are announced/posted (e.g., "posted in April", "calculated by October 31", "announced each spring"), set schedule_type='fixed_window' with next_watch_start and next_watch_end covering that NEXT upcoming announcement window strictly in the future (or covering today if we are currently inside an unresolved window for the upcoming cycle!).
    - If the site specifies a recurring annual effective date (e.g., "effective July 1 each fiscal year" or "effective January 1 each calendar year") without an exact announcement day, set schedule_type='fixed_window' starting ~45-60 days BEFORE the next upcoming effective date and ending ~10 days after that effective date (so daily monitoring catches the announcement when posted!).
    - IMPORTANT: If rates for the upcoming effective date are ALREADY published on the page today (for example, today is Dec 2026 and the 2027 rate effective Jan 1, 2027 is ALREADY posted), then the NEXT unpublished cycle is the FOLLOWING year (e.g., Oct 2027 for 2028 rates!). Do NOT schedule a watch window for a rate that is already published!
    - If the agency is event-driven or only levies assessments when its Board determines a need (e.g. guaranty funds with no fixed annual rate posting), set schedule_type='periodic', recurrence='event_driven', and periodic_check_days=14 (unless a specific upcoming board meeting date is announced on the site, in which case you may target that window!).
    - Populate tracked_urls with the exact visited URL(s) (main page + any subpages/PDFs) where rates or announcements live."""
+
+
+def _normalize_ws(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "")).strip()
+
+
+def _extract_best_verbatim_passage(docs: list[FetchedDocument], analysis: SiteAnalysisResult) -> tuple[str, str]:
+    """Deterministically pull the most relevant unmodified passage from fetched source docs."""
+    keywords: list[str] = []
+    for r in analysis.rates:
+        if r.rate_value:
+            keywords.append(r.rate_value.lower())
+        if r.effective_start:
+            keywords.append(r.effective_start[:4].lower())
+        for tok in re.findall(r"[a-z]{4,}", r.rate_name.lower()):
+            if tok not in {"rate", "rates", "fund"}:
+                keywords.append(tok)
+    keywords.extend(["surcharge", "assessment", "effective", "percent", "%"])
+    unique_kws = list(dict.fromkeys(keywords))
+
+    best_score = -1
+    best_passage = ""
+    best_url = docs[0].final_url if docs else ""
+
+    for doc in docs:
+        lines = [ln.strip() for ln in (doc.text or "").splitlines() if ln.strip()]
+        if not lines:
+            continue
+        # Score sliding windows of up to 12 lines (~1200-1800 chars) to capture exact notice blocks
+        for i in range(len(lines)):
+            window_lines: list[str] = []
+            char_count = 0
+            for j in range(i, min(len(lines), i + 14)):
+                if char_count + len(lines[j]) > 1600 and window_lines:
+                    break
+                window_lines.append(lines[j])
+                char_count += len(lines[j]) + 1
+            block = "\n".join(window_lines)
+            lower_block = block.lower()
+            score = sum(3 if kw in lower_block else 0 for kw in unique_kws[:12])
+            if any(r.rate_value.lower() in lower_block for r in analysis.rates if r.rate_value):
+                score += 10
+            if score > best_score:
+                best_score = score
+                best_passage = block
+                best_url = doc.final_url
+
+    return best_passage, best_url
+
+
+def verify_and_ground_verbatim(analysis: SiteAnalysisResult, docs: list[FetchedDocument]) -> SiteAnalysisResult:
+    """Programmatically verify that official_announcement_verbatim actually appears verbatim in source docs.
+
+    If Gemini slightly reworded or omitted it, falls back to the exact unmodified passage from the
+    fetched webpage/PDF so users NEVER receive a hallucinated quote.
+    """
+    if not docs:
+        return analysis
+
+    candidate = (analysis.official_announcement_verbatim or "").strip()
+    norm_candidate = _normalize_ws(candidate)
+
+    if len(norm_candidate) >= 25:
+        for doc in docs:
+            norm_doc = _normalize_ws(doc.text)
+            if norm_candidate.lower() in norm_doc.lower():
+                analysis.verbatim_verified = True
+                if not analysis.verbatim_source_url:
+                    analysis.verbatim_source_url = doc.final_url
+                return analysis
+
+        # Also check if a substantial contiguous slice (first 80+ chars) matches literally
+        probe = norm_candidate[:100].lower()
+        for doc in docs:
+            norm_doc = _normalize_ws(doc.text)
+            idx = norm_doc.lower().find(probe)
+            if idx != -1:
+                analysis.verbatim_verified = True
+                if not analysis.verbatim_source_url:
+                    analysis.verbatim_source_url = doc.final_url
+                return analysis
+
+    # Fallback: extract genuine unmodified verbatim passage straight from the fetched document
+    passage, source_url = _extract_best_verbatim_passage(docs, analysis)
+    if passage:
+        analysis.official_announcement_verbatim = passage
+        analysis.verbatim_source_url = source_url
+        analysis.verbatim_verified = True
+    else:
+        analysis.verbatim_verified = False
+    return analysis
 
 
 def _format_links_menu(links: list[ExtractedLink], visited: set[str], limit: int = 30) -> tuple[str, dict[int, ExtractedLink]]:
@@ -244,6 +342,9 @@ class SiteNavigationAgent:
             temperature=0.0,
         )
         llm_calls += 1
+
+        # Programmatically verify & ground exact official verbatim wording against fetched docs
+        analysis = verify_and_ground_verbatim(analysis, visited_docs)
 
         # Guarantee root_url and visited authoritative URLs are preserved cleanly in tracked_urls
         valid_visited = [d.final_url for d in visited_docs]

@@ -64,10 +64,14 @@
   <header>
     <a href="/">RateWatch AI &mdash; Assessment Rate Monitor</a>
     {% if csrf_token is defined %}
-    <form class="inline-form" method="post" action="/logout">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit" class="btn-secondary btn-sm">Sign Out</button>
-    </form>
+    <div style="display:flex;align-items:center;gap:12px;font-size:13px;">
+      {% if storage_label is defined %}<span style="background:rgba(255,255,255,0.16);padding:3px 9px;border-radius:999px;">{{ storage_label }}</span>{% endif %}
+      {% if user_email is defined %}<span>{{ user_email }}</span>{% endif %}
+      <form class="inline-form" method="post" action="/logout">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn-secondary btn-sm">Sign Out</button>
+      </form>
+    </div>
     {% endif %}
   </header>
   <main>

@@ -15,7 +15,7 @@ from google.genai import types
 from pydantic import BaseModel
 
 from ratewatch.config import Settings
-from ratewatch.storage.db import Database
+from ratewatch.storage.factory import StorageBackend
 
 logger = logging.getLogger("ratewatch.agent.llm")
 
@@ -57,7 +57,7 @@ class AsyncSlidingWindowRateLimiter:
 class GeminiFreeClient:
     """Wrapper around official google-genai SDK supporting AQ. auth keys and free-tier quotas."""
 
-    def __init__(self, settings: Settings, db: Database) -> None:
+    def __init__(self, settings: Settings, db: StorageBackend) -> None:
         self.settings = settings
         self.db = db
         self._rate_limiter = AsyncSlidingWindowRateLimiter(settings.gemini_max_rpm)

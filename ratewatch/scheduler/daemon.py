@@ -16,7 +16,7 @@ from ratewatch.config import Settings
 from ratewatch.models import SiteState
 from ratewatch.scheduler.engine import MonitoringEngine
 from ratewatch.security.files import LockBusyError
-from ratewatch.storage.db import Database
+from ratewatch.storage.factory import StorageBackend
 
 logger = logging.getLogger("ratewatch.scheduler.daemon")
 
@@ -26,7 +26,7 @@ def _write_heartbeat(data_dir: Path, note: str = "alive") -> None:
     hb.write_text(f"{datetime.now(timezone.utc).isoformat()} | {note}\n", encoding="utf-8")
 
 
-async def run_daemon(settings: Settings, db: Database, *, with_web_ui: bool = False) -> None:
+async def run_daemon(settings: Settings, db: StorageBackend, *, with_web_ui: bool = False) -> None:
     """Run the zero-privilege automatic scheduler loop (and optional localhost Web UI)."""
     engine = MonitoringEngine(settings, db)
     scheduler = AsyncIOScheduler()

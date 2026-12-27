@@ -38,4 +38,12 @@ A malicious or misconfigured government link/redirect must never reach internal 
 - Strict RFC-style email validation and CR/LF/NUL stripping on all headers (prevents SMTP header injection).
 - Every dynamic field from scraped sites is HTML-escaped via `html.escape(..., quote=True)`.
 - SMTP enforces **TLS 1.2+** (`STARTTLS` on 587 or `SMTP_SSL` on 465) with CA verification.
-- Complete audit trail stored in SQLite `audit_log` and `data/logs/ratewatch.log`.
+## 6. Supabase Backend & Invite-Only Authentication Security
+- **HTTPS-only over port 443:** Uses Supabase PostgREST + GoTrue Auth over TLS (`verify=True`, `trust_env=True` for corporate proxies), avoiding raw database password exposure and IPv6 port-5432 firewall issues.
+- **Row Level Security (RLS) on every table:** [`supabase/migrations/001_ratewatch_schema.sql`](../supabase/migrations/001_ratewatch_schema.sql) revokes ALL privileges from `anon` and `PUBLIC` on every table and RPC function. Anonymous requests with `sb_publishable_...` receive zero rows.
+- **Per-user JWT forwarding:** Logged-in Web Dashboard requests send `apikey: sb_publishable_...` plus `Authorization: Bearer <user_jwt>` so PostgreSQL enforces RLS natively for every action.
+- **Server-side session isolation:** Raw Supabase access & refresh tokens are kept strictly in server memory keyed by an HMAC-signed opaque `HttpOnly; SameSite=Strict` cookie — JWTs never enter browser cookies or HTML.
+- **Invite-only login:** Public sign-up routes do not exist in the UI (`ALLOW_PUBLIC_SIGNUP=false`), and administrators disable public signups in Supabase Auth Dashboard.
+- **Unattended worker key isolation:** `SUPABASE_SECRET_KEY` (`sb_secret_...`) is sent strictly in the `apikey` header server-side for unattended daily `run-due` jobs, never exposed to browsers, and automatically redacted by `SecretRedactingFilter`.
+- **Programmatic Verbatim Verification:** Exact official rate wording is programmatically verified against the raw fetched webpage/PDF text before storage or emailing, and strictly HTML-escaped to prevent XSS.
+

@@ -58,11 +58,24 @@ class Settings(BaseSettings):
     gemini_max_rpd: int = Field(default=200, ge=1, le=5000)
 
     # --- Storage & Runtime ---
+    # Backend: 'auto' (uses Supabase when SUPABASE_URL + key configured, else local SQLite),
+    #          'supabase', or 'sqlite'
+    storage_backend: Literal["auto", "supabase", "sqlite"] = Field(default="auto")
     data_dir: Path = Field(default=Path("data"))
     db_path: Path = Field(default=Path("data/ratewatch.db"))
     log_level: str = Field(default="INFO")
     max_concurrency: int = Field(default=2, ge=1, le=10)
     max_agent_steps: int = Field(default=8, ge=1, le=15)
+
+    # --- Supabase Backend & Auth (Free Tier, HTTPS Port 443) ---
+    supabase_url: str = Field(default="")
+    supabase_publishable_key: SecretStr = Field(default=SecretStr(""))
+    # Server-side secret key (sb_secret_... or legacy service_role) for unattended daily scheduler (`run-due`)
+    supabase_secret_key: SecretStr = Field(default=SecretStr(""))
+    # Auth mode: 'auto' (uses Supabase Email/Password Auth when configured), 'supabase', or 'local_token'
+    auth_mode: Literal["auto", "supabase", "local_token"] = Field(default="auto")
+    # Invite-only by default (recommended for office security; accounts created in Supabase Dashboard)
+    allow_public_signup: bool = Field(default=False)
 
     # --- Security & Network ---
     require_https: bool = Field(default=True)
@@ -178,6 +191,47 @@ class Settings(BaseSettings):
             pass
         return token
 
+    @field_validator("supabase_url")
+    @classmethod
+    def validate_supabase_url(cls, v: str) -> str:
+        cleaned = (v or "").strip().rstrip("/")
+        if not cleaned:
+            return ""
+        if not cleaned.startswith("https://"):
+            raise ValueError("SUPABASE_URL must use https:// for security.")
+        return cleaned
+
+    @property
+    def supabase_configured(self) -> bool:
+        return bool(
+            self.supabase_url
+            and (
+                self.supabase_publishable_key.get_secret_value().strip()
+                or self.supabase_secret_key.get_secret_value().strip()
+            )
+        )
+
+    @property
+    def effective_storage_backend(self) -> Literal["supabase", "sqlite"]:
+        if self.storage_backend == "sqlite":
+            return "sqlite"
+        if self.storage_backend == "supabase":
+            return "supabase"
+        # In 'auto' mode, use Supabase when URL + server secret key are configured
+        if self.supabase_url and self.supabase_secret_key.get_secret_value().strip():
+            return "supabase"
+        return "sqlite"
+
+    @property
+    def effective_auth_mode(self) -> Literal["supabase", "local_token"]:
+        if self.auth_mode == "local_token":
+            return "local_token"
+        if self.auth_mode == "supabase":
+            return "supabase"
+        if self.supabase_url and self.supabase_publishable_key.get_secret_value().strip():
+            return "supabase"
+        return "local_token"
+
     def active_secrets(self) -> list[str]:
         """Return non-empty secret strings so log filters can redact them."""
         values: list[str] = []
@@ -185,8 +239,12 @@ class Settings(BaseSettings):
             self.gemini_api_key.get_secret_value(),
             self.smtp_password.get_secret_value(),
             self.web_access_token.get_secret_value(),
+            self.supabase_secret_key.get_secret_value(),
+            self.supabase_publishable_key.get_secret_value(),
             os.environ.get("GEMINI_API_KEY", ""),
             os.environ.get("GOOGLE_API_KEY", ""),
+            os.environ.get("SUPABASE_SECRET_KEY", ""),
+            os.environ.get("DATABASE_URL", ""),
         ):
             if s and len(s) >= 8:
                 values.append(s)

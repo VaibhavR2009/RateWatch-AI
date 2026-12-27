@@ -12,7 +12,10 @@ from typing import Iterable
 _CREDENTIAL_PATTERNS = [
     re.compile(r"\bAQ\.[A-Za-z0-9_\-]{12,}\b"),
     re.compile(r"\bAIza[0-9A-Za-z_\-]{20,}\b"),
-    re.compile(r"(?i)(api[_-]?key|password|passwd|secret|token)\s*[:=]\s*['\"]?([^\s,'\"]{6,})['\"]?"),
+    re.compile(r"\bsb_secret_[A-Za-z0-9_\-]{12,}\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{10,}\b"),
+    re.compile(r"postgresql://[^\s'\"]+@"),
+    re.compile(r"(?i)(api[_-]?key|password|passwd|secret|token|authorization)\s*[:=]\s*['\"]?([^\s,'\"]{6,})['\"]?"),
 ]
 
 

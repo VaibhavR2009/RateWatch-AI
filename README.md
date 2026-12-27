@@ -5,8 +5,8 @@
 ## Cost Breakdown: \$0 / Month
 | Component | Solution | Cost |
 |---|---|---|
-| AI Navigation & Extraction | Google Gemini API Free Tier (`google-genai` SDK, supports `AQ.` Auth Keys) | **\$0** |
-| Database & Audit Store | Local SQLite (WAL mode) | **\$0** |
+| AI Navigation, Verbatim Verification & Trend Reports | Google Gemini API Free Tier (`google-genai` SDK, supports `AQ.` Auth Keys) | **\$0** |
+| Cloud Database, History & Login Auth | Supabase Free Tier (PostgreSQL + Row Level Security + Invite-Only Auth over HTTPS 443; local SQLite fallback) | **\$0** |
 | Web & PDF Fetching | Pure-Python `httpx` + `BeautifulSoup4` + `pypdf` | **\$0** |
 | Automatic Scheduler | `systemd --user` / Windows Task Scheduler / Built-in `APScheduler` daemon | **\$0** |
 | Email Alerts | Free SMTP (Corporate SMTP Relay, Gmail App Password, or Outlook SMTP) | **\$0** |
@@ -55,7 +55,29 @@ Run `.\start.ps1` (or `./start.sh`), open `http://127.0.0.1:8765`, enter the acc
 .\start.ps1 show 1
 ```
 
-### 4. Configure Free Email Delivery
+### 4. Connect Supabase Backend & Invite-Only Login (Free Tier, HTTPS Port 443)
+RateWatch AI talks to Supabase strictly over **HTTPS port 443** (works through corporate proxies and IPv4-only office VMs — no IPv6 port 5432 issues!), and daily due-checks naturally prevent Supabase Free Tier's 7-day inactivity pause.
+
+1. **Apply the PostgreSQL Schema & Strict RLS:**
+   Run [`supabase/migrations/001_ratewatch_schema.sql`](supabase/migrations/001_ratewatch_schema.sql) in your Supabase Dashboard (**SQL Editor → New Query → Run**) or via the Supabase MCP plugin.
+2. **Disable Public Sign-Ups & Invite Your Team:**
+   In Supabase Dashboard → **Authentication → Sign In / Providers**, disable **"Allow new users to sign up"** (invite-only). Then create/invite your office users under **Authentication → Users**.
+3. **Add Your Keys to `.env` (Never Commit `.env`):**
+   ```env
+   SUPABASE_URL=https://YOUR-PROJECT-REF.supabase.co
+   SUPABASE_PUBLISHABLE_KEY=sb_publishable_...
+   # From Supabase Dashboard -> Settings -> API Keys -> Secret keys (needed for unattended `run-due`)
+   SUPABASE_SECRET_KEY=sb_secret_...
+   AUTH_MODE=auto
+   STORAGE_BACKEND=auto
+   ```
+4. **Verify & Migrate Existing Local Data:**
+   ```powershell
+   .\start.ps1 doctor --check-supabase
+   .\start.ps1 migrate-to-supabase
+   ```
+
+### 5. Configure Free Email Delivery (Brief + Exact Official Wording + Trend Report)
 By default (`SMTP_ENABLED=false`), exact HTML + plain-text email previews are written to `data/outbox/` so you can inspect them safely before sending real emails.
 
 To enable live free emails in `.env`:

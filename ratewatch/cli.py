@@ -1,4 +1,4 @@
-"""Command-line interface for RateWatch AI."""
+"""Command-line interface for RateWatch AI (Supabase + local SQLite compatible)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from ratewatch.agent.llm import GeminiFreeClient
+from ratewatch.agent.trends import TrendReportAgent
 from ratewatch.config import get_project_root, get_settings, resolve_env_file
 from ratewatch.logging_utils import configure_logging
 from ratewatch.notifier.email import EmailNotifier
@@ -18,12 +19,13 @@ from ratewatch.scheduler.installers import install_scheduler
 from ratewatch.security.files import LockBusyError, restrict_file_permissions
 from ratewatch.security.net import SecurityError, validate_url_security
 from ratewatch.security.sanitize import parse_email_list
-from ratewatch.storage.db import Database
+from ratewatch.storage.factory import create_storage, migrate_sqlite_to_supabase
+from ratewatch.storage.supabase_store import SupabaseStore
 
 
 def _cmd_add(args: argparse.Namespace) -> int:
     settings = get_settings()
-    db = Database(settings.db_path)
+    db = create_storage(settings)
     emails = parse_email_list(args.email or "")
 
     urls: list[str] = []
@@ -70,7 +72,7 @@ def _cmd_add(args: argparse.Namespace) -> int:
 
 def _cmd_run_due(args: argparse.Namespace) -> int:
     settings = get_settings()
-    db = Database(settings.db_path)
+    db = create_storage(settings)
     engine = MonitoringEngine(settings, db)
     site_ids = [args.site_id] if args.site_id is not None else None
     try:
@@ -97,7 +99,7 @@ def _cmd_run_due(args: argparse.Namespace) -> int:
 
 def _cmd_list(args: argparse.Namespace) -> int:
     settings = get_settings()
-    db = Database(settings.db_path)
+    db = create_storage(settings)
     sites = db.list_sites()
     if args.json:
         print(json.dumps([s.model_dump(mode="json") for s in sites], indent=2))
@@ -129,19 +131,52 @@ def _cmd_list(args: argparse.Namespace) -> int:
 
 def _cmd_show(args: argparse.Namespace) -> int:
     settings = get_settings()
-    db = Database(settings.db_path)
+    db = create_storage(settings)
     site = db.get_site(args.site_id)
     if not site:
         print(f"Site #{args.site_id} not found.", file=sys.stderr)
         return 1
     snap = db.get_latest_snapshot(site.id)
     events = db.list_change_events(site.id, limit=10)
+    history = db.list_rate_history(site.id, limit=50)
     payload = {
         "site": site.model_dump(mode="json"),
         "latest_snapshot": snap.model_dump(mode="json") if snap else None,
+        "rate_history": [h.model_dump(mode="json") for h in history],
         "recent_events": [e.model_dump(mode="json") for e in events],
     }
     print(json.dumps(payload, indent=2))
+    return 0
+
+
+def _cmd_trend(args: argparse.Namespace) -> int:
+    settings = get_settings()
+    db = create_storage(settings)
+    site = db.get_site(args.site_id)
+    latest = db.get_latest_snapshot(args.site_id)
+    if not site or not latest:
+        print(f"Site #{args.site_id} not found or not yet analyzed.", file=sys.stderr)
+        return 1
+    history = db.list_rate_history(site.id, limit=200)
+    llm = GeminiFreeClient(settings, db)
+    trend = asyncio.run(
+        TrendReportAgent(llm).generate_trend_report(
+            analysis=latest.analysis,
+            history=history,
+            diff=None,
+        )
+    )
+    print(json.dumps(trend.model_dump(mode="json"), indent=2))
+    return 0
+
+
+def _cmd_migrate_to_supabase(args: argparse.Namespace) -> int:
+    settings = get_settings()
+    stats = migrate_sqlite_to_supabase(settings)
+    print(
+        f"[OK] Migrated local SQLite -> Supabase: "
+        f"sites={stats['sites_migrated']} snapshots={stats['snapshots_migrated']} events={stats['events_migrated']}"
+    )
     return 0
 
 
@@ -150,24 +185,27 @@ def _cmd_ui(args: argparse.Namespace) -> int:
     from ratewatch.web.app import create_app
 
     settings = get_settings()
-    db = Database(settings.db_path)
-    token = settings.get_or_create_ui_token()
-    app = create_app(settings=settings, db=db)
-    print(f"RateWatch AI Local Dashboard (strictly localhost-only):")
-    print(f"  URL:          http://{settings.web_host}:{settings.web_port}")
-    print(f"  Access Token: {token}")
-    print("  (Stored securely in data/.ui_token — never exposed outside this machine.)")
+    app = create_app(settings=settings)
+    print("RateWatch AI Local Dashboard (strictly localhost-only):")
+    print(f"  URL:       http://{settings.web_host}:{settings.web_port}")
+    print(f"  Auth Mode: {settings.effective_auth_mode} (invite-only={not settings.allow_public_signup})")
+    if settings.effective_auth_mode == "local_token":
+        token = settings.get_or_create_ui_token()
+        print(f"  Token:     {token}  (stored in data/.ui_token)")
+    else:
+        print("  Sign in with your Supabase Auth email & password.")
     uvicorn.run(app, host=settings.web_host, port=settings.web_port, log_level=settings.log_level.lower())
     return 0
 
 
 def _cmd_daemon(args: argparse.Namespace) -> int:
     settings = get_settings()
-    db = Database(settings.db_path)
+    db = create_storage(settings)
     if args.with_ui:
-        token = settings.get_or_create_ui_token()
         print(f"Local Dashboard URL: http://{settings.web_host}:{settings.web_port}")
-        print(f"Local Access Token:  {token}")
+        print(f"Auth Mode:           {settings.effective_auth_mode}")
+        if settings.effective_auth_mode == "local_token":
+            print(f"Local Access Token:  {settings.get_or_create_ui_token()}")
     asyncio.run(run_daemon(settings, db, with_web_ui=args.with_ui))
     return 0
 
@@ -190,7 +228,6 @@ def _cmd_test_email(args: argparse.Namespace) -> int:
 
 def _cmd_doctor(args: argparse.Namespace) -> int:
     settings = get_settings()
-    db = Database(settings.db_path)
     print("=== RateWatch AI Security & Readiness Check ===")
     print(f"[OK]   Project Root: {get_project_root()}")
     env_file = resolve_env_file()
@@ -202,22 +239,48 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     key = settings.gemini_api_key.get_secret_value().strip()
     if key and not key.startswith("REPLACE_WITH"):
-        prefix = key[:4] + "..."
-        print(f"[OK]   GEMINI_API_KEY configured ({prefix})")
+        print(f"[OK]   GEMINI_API_KEY configured ({key[:4]}...)")
     else:
         print("[FAIL] GEMINI_API_KEY missing")
 
-    print(f"[OK]   SQLite DB: {settings.db_path.resolve()} (sites={len(db.list_sites())})")
-    usage = db.get_today_api_usage()
-    print(
-        f"[OK]   Free-tier quota today: {usage['requests']}/{settings.gemini_max_rpd} requests "
-        f"(in_tokens={usage['input_tokens']}, out_tokens={usage['output_tokens']})"
-    )
+    print(f"[OK]   Auth Mode: {settings.effective_auth_mode} (invite_only={not settings.allow_public_signup})")
+    print(f"[OK]   Storage Backend: {settings.effective_storage_backend}")
+    if settings.supabase_url:
+        pub = settings.supabase_publishable_key.get_secret_value().strip()
+        sec = settings.supabase_secret_key.get_secret_value().strip()
+        print(
+            f"[OK]   Supabase URL: {settings.supabase_url} "
+            f"(publishable={'set' if pub else 'missing'}, secret={'set' if sec else 'not set'})"
+        )
+
+    db = create_storage(settings)
+    try:
+        sites_count = len(db.list_sites())
+        usage = db.get_today_api_usage()
+        print(f"[OK]   Active Store ({db.__class__.__name__}): sites={sites_count}")
+        print(
+            f"[OK]   Free-tier quota today: {usage['requests']}/{settings.gemini_max_rpd} requests "
+            f"(in_tokens={usage['input_tokens']}, out_tokens={usage['output_tokens']})"
+        )
+    except Exception as exc:
+        print(f"[WARN] Store query failed: {exc}")
+
     print(f"[OK]   SSRF Guard: REQUIRE_HTTPS={settings.require_https}, WEB_HOST={settings.web_host}")
     print(
         f"[INFO] Email: SMTP_ENABLED={settings.smtp_enabled} "
         f"(host={settings.smtp_host}:{settings.smtp_port}, security={settings.smtp_security})"
     )
+
+    if args.check_supabase:
+        sec = settings.supabase_secret_key.get_secret_value().strip()
+        if not settings.supabase_url or not sec:
+            print("[WARN] --check-supabase needs SUPABASE_URL and SUPABASE_SECRET_KEY in .env.")
+            return 1
+        supa = SupabaseStore(supabase_url=settings.supabase_url, api_key=sec)
+        ok, msg = supa.health_check()
+        print(f"[{'OK' if ok else 'FAIL'}] Supabase live check: {msg}")
+        if not ok:
+            return 1
 
     if args.check_api and key and not key.startswith("REPLACE_WITH"):
         llm = GeminiFreeClient(settings, db)
@@ -258,9 +321,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--json", action="store_true")
     p_list.set_defaults(func=_cmd_list)
 
-    p_show = sub.add_parser("show", help="Show full extracted rates, schedule, and history for a site")
+    p_show = sub.add_parser("show", help="Show full extracted rates, verbatim wording, history, and events for a site")
     p_show.add_argument("site_id", type=int)
     p_show.set_defaults(func=_cmd_show)
+
+    p_trend = sub.add_parser("trend", help="Generate a Gemini historical trend report from stored past rates")
+    p_trend.add_argument("site_id", type=int)
+    p_trend.set_defaults(func=_cmd_trend)
+
+    p_mig = sub.add_parser("migrate-to-supabase", help="Copy existing local SQLite sites, snapshots, and history into Supabase")
+    p_mig.set_defaults(func=_cmd_migrate_to_supabase)
 
     p_ui = sub.add_parser("ui", help="Start the local secure Web Dashboard (127.0.0.1 only)")
     p_ui.set_defaults(func=_cmd_ui)
@@ -278,8 +348,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_mail.add_argument("--email", "-e", required=True, help="Recipient email(s)")
     p_mail.set_defaults(func=_cmd_test_email)
 
-    p_doc = sub.add_parser("doctor", help="Verify security configuration, DB, quota, and optional Gemini API")
+    p_doc = sub.add_parser("doctor", help="Verify security configuration, storage, Supabase, and Gemini API")
     p_doc.add_argument("--check-api", action="store_true", help="Test live Gemini API key and list free Flash models")
+    p_doc.add_argument("--check-supabase", action="store_true", help="Test live Supabase HTTPS connection and schema")
     p_doc.set_defaults(func=_cmd_doctor)
 
     return parser

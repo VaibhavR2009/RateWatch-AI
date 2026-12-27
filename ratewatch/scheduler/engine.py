@@ -11,6 +11,7 @@ from typing import Optional
 from ratewatch.agent.differ import verify_rate_changes
 from ratewatch.agent.llm import GeminiFreeClient, QuotaExhaustedError
 from ratewatch.agent.navigator import SiteNavigationAgent
+from ratewatch.agent.trends import TrendReportAgent
 from ratewatch.config import Settings
 from ratewatch.fetcher import SafeWebFetcher
 from ratewatch.models import (
@@ -24,7 +25,7 @@ from ratewatch.models import (
 )
 from ratewatch.notifier.email import EmailNotifier
 from ratewatch.security.files import exclusive_run_lock
-from ratewatch.storage.db import Database
+from ratewatch.storage.factory import StorageBackend
 
 logger = logging.getLogger("ratewatch.scheduler.engine")
 
@@ -257,7 +258,7 @@ class MonitoringEngine:
     def __init__(
         self,
         settings: Settings,
-        db: Database,
+        db: StorageBackend,
         *,
         llm: GeminiFreeClient | None = None,
         notifier: EmailNotifier | None = None,
@@ -266,6 +267,7 @@ class MonitoringEngine:
         self.db = db
         self.llm = llm or GeminiFreeClient(settings, db)
         self.agent = SiteNavigationAgent(settings, self.llm)
+        self.trend_agent = TrendReportAgent(self.llm)
         self.notifier = notifier or EmailNotifier(settings)
 
     def _effective_recipients(self, site: MonitoredSite) -> list[str]:
@@ -363,6 +365,8 @@ class MonitoringEngine:
                 category="initial_discovery",
                 summary=analysis.executive_summary or f"Initial baseline captured ({len(analysis.rates)} rates).",
                 changes=[],
+                exact_verbatim_wording=analysis.official_announcement_verbatim,
+                verbatim_source_url=analysis.verbatim_source_url or site.url,
             )
 
             emailed = False
@@ -409,6 +413,15 @@ class MonitoringEngine:
                 pages_visited=nav_result.pages_visited,
                 llm_calls_used=nav_result.llm_calls_used,
             )
+            # Generate Gemini Historical Trend Report from all stored Supabase/SQLite rate_history!
+            rate_history = self.db.list_rate_history(site.id, limit=200)
+            self.trend_agent.llm = self.llm
+            trend_report = await self.trend_agent.generate_trend_report(
+                analysis=analysis,
+                history=rate_history,
+                diff=diff,
+            )
+
             # CRITICAL: Stop daily watching immediately and advance cleanly to next future cycle!
             sched = compute_schedule_from_analysis(
                 analysis.schedule,
@@ -434,6 +447,9 @@ class MonitoringEngine:
                 category=diff.change_category,
                 summary=diff.summary,
                 changes=diff.changes,
+                exact_verbatim_wording=analysis.official_announcement_verbatim,
+                verbatim_source_url=analysis.verbatim_source_url or site.url,
+                trend_report=trend_report,
             )
 
             recipients = self._effective_recipients(updated_site)
@@ -445,6 +461,7 @@ class MonitoringEngine:
                     new_analysis=analysis,
                     diff=diff,
                     recipients=recipients,
+                    trend_report=trend_report,
                 )
                 emailed = delivery.sent
                 self.db.mark_change_notified(event.id, delivery.sent, delivery.details)
@@ -465,6 +482,18 @@ class MonitoringEngine:
                 "llm_calls": nav_result.llm_calls_used,
                 "emailed": emailed,
             }
+
+        # Backfill historical archive rows and missing verbatim wording on explicit forced refreshes
+        if analysis.historical_rates:
+            self.db.record_rate_history(site.id, latest_snap.id, analysis)
+        if force_llm and not latest_snap.analysis.official_announcement_verbatim and analysis.official_announcement_verbatim:
+            self.db.save_snapshot(
+                site.id,
+                content_hash=nav_result.combined_content_hash,
+                analysis=analysis,
+                pages_visited=nav_result.pages_visited,
+                llm_calls_used=nav_result.llm_calls_used,
+            )
 
         # Cosmetic / non-material change -> record new hash to avoid re-calling LLM tomorrow, stay on schedule
         if diff.change_category == "schedule_updated":
