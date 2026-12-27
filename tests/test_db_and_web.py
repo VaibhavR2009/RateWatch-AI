@@ -76,3 +76,58 @@ def test_web_dashboard_auth_csrf_headers_and_ssrf(tmp_path: Path) -> None:
     assert ssrf_resp.status_code == 303
     assert "err=" in ssrf_resp.headers["location"]
     assert len(db.list_sites()) == 0
+
+    # 7. Site detail renders cleanly with rate hero cards, verbatim wording, and SVG trend sparklines
+    from ratewatch.models import (
+        AssessmentStatus,
+        HistoricalRatePoint,
+        RateItem,
+        SiteAnalysisResult,
+        SiteState,
+    )
+
+    site, _ = db.upsert_site("https://erd.dli.mt.gov/rates", emails=["team@corp.com"])
+    analysis = SiteAnalysisResult(
+        entity_name="Montana DLI",
+        jurisdiction="Montana (MT)",
+        program_name="Workers' Comp Surcharges",
+        assessment_status=AssessmentStatus.ACTIVE,
+        rates=[
+            RateItem(
+                rate_name="Admin Fund",
+                rate_value="0.005441",
+                numeric_value=0.005441,
+                effective_start="2026-07-01",
+                verbatim_excerpt="Admin Fund rate is 0.005441.",
+                source_url="https://erd.dli.mt.gov/rates",
+            )
+        ],
+        historical_rates=[
+            HistoricalRatePoint(
+                rate_name="Admin Fund",
+                rate_value="0.008925",
+                numeric_value=0.008925,
+                effective_start="2024-07-01",
+            )
+        ],
+        official_announcement_verbatim="New rates are posted in April to be effective on July 1.",
+        verbatim_source_url="https://erd.dli.mt.gov/rates",
+        verbatim_verified=True,
+        executive_summary="Admin Fund surcharge is 0.005441 effective July 1, 2026.",
+    )
+    db.save_snapshot(site.id, content_hash="abc", analysis=analysis, pages_visited=1, llm_calls_used=2)
+    db.update_site_after_analysis(
+        site.id,
+        analysis=analysis,
+        state=SiteState.DORMANT,
+        watch_window_start="2027-04-01",
+        watch_window_end="2027-04-30",
+        next_check_at="2027-04-01",
+        content_hash="abc",
+        changed=True,
+    )
+    detail = client.get(f"/sites/{site.id}")
+    assert detail.status_code == 200
+    assert "Verbatim Verified" in detail.text
+    assert "<svg viewBox=\"0 0 280 74\"" in detail.text
+    assert "0.005441" in detail.text

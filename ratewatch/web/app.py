@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
+import re
 import secrets
 import time
+from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -65,6 +67,87 @@ def _csrf_for_session(secret_key: str, session_id: str) -> str:
         f"csrf:{session_id}".encode("utf-8"),
         hashlib.sha256,
     ).hexdigest()
+
+
+def _build_sparkline_series(rate_history: list) -> list[dict]:
+    """Compute pure-numeric coordinates for server-rendered inline SVG trend charts (zero JS)."""
+    grouped: dict[str, list[dict]] = defaultdict(list)
+    display_names: dict[str, str] = {}
+
+    for rec in rate_history:
+        if rec.numeric_value is None:
+            continue
+        canon = re.sub(r"\s+", " ", re.sub(r"\s*/\s*", " / ", (rec.rate_name or "").strip())).lower()
+        display_names.setdefault(canon, rec.rate_name.strip())
+        grouped[canon].append(
+            {
+                "label": (rec.effective_start or rec.captured_at or "")[:10],
+                "value": float(rec.numeric_value),
+                "display": rec.rate_value,
+            }
+        )
+
+    charts: list[dict] = []
+    width, height, pad_x, pad_y = 280.0, 74.0, 14.0, 12.0
+    for canon, pts in grouped.items():
+        # De-duplicate by date label and sort chronologically
+        by_label: dict[str, dict] = {}
+        for p in pts:
+            by_label[p["label"]] = p
+        ordered = [by_label[k] for k in sorted(by_label.keys())]
+        if len(ordered) < 2:
+            continue
+
+        vals = [p["value"] for p in ordered]
+        vmin, vmax = min(vals), max(vals)
+        span = (vmax - vmin) if vmax > vmin else 1.0
+
+        coords: list[dict] = []
+        n = len(ordered)
+        for i, p in enumerate(ordered):
+            x = pad_x + (i / (n - 1)) * (width - 2 * pad_x)
+            y = (height - pad_y) - ((p["value"] - vmin) / span) * (height - 2 * pad_y) if vmax > vmin else height / 2.0
+            coords.append(
+                {
+                    "x": round(x, 1),
+                    "y": round(y, 1),
+                    "label": p["label"],
+                    "display": p["display"],
+                    "value": p["value"],
+                }
+            )
+
+        polyline = " ".join(f"{c['x']},{c['y']}" for c in coords)
+        area_points = f"{coords[0]['x']},{height - pad_y + 4} {polyline} {coords[-1]['x']},{height - pad_y + 4}"
+        delta = vals[-1] - vals[0]
+        if abs(delta) < 1e-9:
+            trend_color = "#475569"
+            trend_badge = "Stable"
+        elif delta > 0:
+            trend_color = "#b45309"
+            trend_badge = "Up"
+        else:
+            trend_color = "#047857"
+            trend_badge = "Down"
+
+        charts.append(
+            {
+                "name": display_names[canon],
+                "coords": coords,
+                "polyline": polyline,
+                "area_points": area_points,
+                "first_label": ordered[0]["label"],
+                "last_label": ordered[-1]["label"],
+                "first_val": ordered[0]["display"],
+                "last_val": ordered[-1]["display"],
+                "min_val": f"{vmin:g}",
+                "max_val": f"{vmax:g}",
+                "color": trend_color,
+                "badge": trend_badge,
+                "count": len(ordered),
+            }
+        )
+    return charts
 
 
 def create_app(
@@ -290,6 +373,18 @@ def create_app(
             site_cards, usage, recent_events, audit_logs = [], {"requests": 0, "input_tokens": 0, "output_tokens": 0}, [], []
             err = f"Backend error (have you applied supabase/migrations/001_ratewatch_schema.sql?): {exc}"
 
+        dormant_count = sum(1 for c in site_cards if c["site"].state.value == "DORMANT")
+        watching_count = sum(1 for c in site_cards if c["site"].state.value in {"WATCHING", "EXTENDED_WATCH"})
+        periodic_count = sum(1 for c in site_cards if c["site"].state.value == "PERIODIC")
+        attention_count = sum(1 for c in site_cards if c["site"].state.value in {"ERROR", "NEW"})
+        upcoming_dates = sorted(
+            (c["site"].next_check_at, c["site"].jurisdiction or c["site"].display_name or c["site"].url)
+            for c in site_cards
+            if c["site"].next_check_at and c["site"].state.value != "PAUSED"
+        )
+        next_upcoming = upcoming_dates[0] if upcoming_dates else None
+        quota_pct = min(100, int((usage.get("requests", 0) / max(1, cfg.gemini_max_rpd)) * 100))
+
         return templates.TemplateResponse(
             request=request,
             name="dashboard.html",
@@ -298,6 +393,12 @@ def create_app(
                 "user_email": sess.email,
                 "storage_label": _storage_label(storage),
                 "site_cards": site_cards,
+                "dormant_count": dormant_count,
+                "watching_count": watching_count,
+                "periodic_count": periodic_count,
+                "attention_count": attention_count,
+                "next_upcoming": next_upcoming,
+                "quota_pct": quota_pct,
                 "usage": usage,
                 "max_rpd": cfg.gemini_max_rpd,
                 "smtp_enabled": cfg.smtp_enabled,
@@ -384,6 +485,7 @@ def create_app(
         events = storage.list_change_events(site_id, limit=20)
         rate_history = storage.list_rate_history(site_id, limit=100)
         latest_trend = next((ev.trend_report for ev in events if ev.trend_report is not None), None)
+        sparklines = _build_sparkline_series(rate_history)
         return templates.TemplateResponse(
             request=request,
             name="site_detail.html",
@@ -397,6 +499,7 @@ def create_app(
                 "events": events,
                 "rate_history": rate_history,
                 "latest_trend": latest_trend,
+                "sparklines": sparklines,
                 "msg": msg,
                 "err": err,
             },

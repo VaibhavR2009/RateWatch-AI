@@ -1,237 +1,342 @@
 {% extends "base.html" %}
 {% block title %}{{ site.display_name or site.url }} — RateWatch AI{% endblock %}
 {% block content %}
-<p><a href="/">&larr; Back to Dashboard</a></p>
-{% if msg %}<div class="alert alert-ok">{{ msg }}</div>{% endif %}
-{% if err %}<div class="alert alert-err">{{ err }}</div>{% endif %}
+<div class="breadcrumb">
+  <a href="/">&larr; Dashboard</a>
+  <span>/</span>
+  <span>{{ site.jurisdiction or "Portal" }}</span>
+  <span>/</span>
+  <span style="color:var(--ink);font-weight:600;">Site #{{ site.id }}</span>
+</div>
 
+{% if msg %}<div class="alert alert-ok">&#10003; {{ msg }}</div>{% endif %}
+{% if err %}<div class="alert alert-err">&#9888; {{ err }}</div>{% endif %}
+
+<!-- Dossier Header -->
 <div class="card">
-  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
-    <div>
-      <h2 style="margin-bottom:4px;">{{ site.display_name or site.url }}</h2>
-      <div class="muted">{{ site.entity_name }} &bull; {{ site.jurisdiction }} &bull; <a href="{{ site.url }}" target="_blank" rel="noopener noreferrer">{{ site.url }}</a></div>
+  <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:16px;flex-wrap:wrap;">
+    <div style="max-width:720px;">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+        {% if site.jurisdiction %}<span class="jur-pill">{{ site.jurisdiction }}</span>{% endif %}
+        <span class="badge badge-{{ site.state.value }}">{{ site.state.value.replace('_', ' ') }}</span>
+        <span class="badge badge-nodot badge-indigo">{{ site.assessment_status.value.replace('_', ' ') }}</span>
+      </div>
+      <h1 class="page-title" style="font-size:22px;">{{ site.program_name or site.display_name or site.url }}</h1>
+      <div class="muted" style="margin-top:4px;font-size:13px;">
+        {{ site.entity_name }} &bull;
+        <a href="{{ site.url }}" target="_blank" rel="noopener noreferrer" class="mono" style="font-size:12px;word-break:break-all;">{{ site.url }} &#8599;</a>
+      </div>
     </div>
-    <div>
-      <span class="badge badge-{{ site.state.value }}">{{ site.state.value }}</span>
+
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <form class="inline-form" method="post" action="/sites/{{ site.id }}/analyze">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <button type="submit" class="btn-sm">Re-Analyze Now</button>
       </form>
       <form class="inline-form" method="post" action="/sites/{{ site.id }}/trend">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <button type="submit" class="btn-sm" style="background:#4f46e5;">Generate Trend Report</button>
+        <button type="submit" class="btn-indigo btn-sm">Generate Trend Report</button>
       </form>
       <form class="inline-form" method="post" action="/sites/{{ site.id }}/toggle-pause">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <button type="submit" class="btn-secondary btn-sm">{{ "Resume" if site.state.value == "PAUSED" else "Pause" }}</button>
+        <button type="submit" class="btn-outline btn-sm">{{ "Resume" if site.state.value == "PAUSED" else "Pause" }}</button>
       </form>
-      <form class="inline-form" method="post" action="/sites/{{ site.id }}/delete">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <button type="submit" class="btn-danger btn-sm">Delete</button>
-      </form>
+      <details class="danger-menu">
+        <summary>Remove&hellip;</summary>
+        <div class="danger-popover">
+          <div style="font-size:12.5px;font-weight:700;color:var(--err-ink);margin-bottom:4px;">Delete Monitored Site?</div>
+          <p class="muted" style="margin:0 0 10px;">This removes the site, snapshots, rate history, and subscribers permanently.</p>
+          <form method="post" action="/sites/{{ site.id }}/delete">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn-danger btn-sm" style="width:100%;">Confirm Permanent Delete</button>
+          </form>
+        </div>
+      </details>
     </div>
   </div>
-  {% if latest %}
-  <h3 style="margin-top:16px;margin-bottom:6px;font-size:15px;">Executive Brief</h3>
-  <p style="margin-top:0;background:#f9fafb;padding:12px;border-radius:6px;border:1px solid #e5e7eb;">
-    {{ latest.analysis.executive_summary }}
-  </p>
-  {% endif %}
 </div>
 
-{% if latest and latest.analysis.official_announcement_verbatim %}
-<div class="card">
-  <h3 style="margin-bottom:6px;">
-    Exact Official Wording (Unmodified Agency Text)
-    {% if latest.analysis.verbatim_verified %}
-      <span class="badge badge-PERIODIC" style="margin-left:8px;">VERBATIM VERIFIED</span>
-    {% endif %}
-  </h3>
-  <blockquote style="margin:8px 0;padding:12px 16px;background:#f8fafc;border-left:4px solid #334155;border-radius:4px;font-family:Georgia,serif;font-size:13px;white-space:pre-wrap;">{{ latest.analysis.official_announcement_verbatim }}</blockquote>
-  {% if latest.analysis.verbatim_source_url %}
-  <div class="muted">Verbatim Source: <a href="{{ latest.analysis.verbatim_source_url }}" target="_blank" rel="noopener noreferrer">{{ latest.analysis.verbatim_source_url }}</a></div>
-  {% endif %}
+<!-- Current Rate Hero Cards -->
+{% if latest and latest.analysis.rates %}
+<div class="rate-hero-grid">
+  {% for r in latest.analysis.rates %}
+  <div class="rate-card">
+    <div class="rate-card-name">{{ r.rate_name }}</div>
+    <div class="rate-card-val">{{ r.rate_value }}</div>
+    <div class="rate-card-eff">
+      Effective: <span class="mono">{{ r.effective_start or "Current" }}{% if r.effective_end %} &rarr; {{ r.effective_end }}{% endif %}</span>
+    </div>
+    {% if r.applies_to %}<div class="muted" style="font-size:11.5px;">{{ r.applies_to[:90] }}{% if r.applies_to|length > 90 %}&hellip;{% endif %}</div>{% endif %}
+  </div>
+  {% endfor %}
 </div>
 {% endif %}
 
-{% if latest_trend %}
-<div class="card" style="border-left:4px solid #4f46e5;background:#fafaff;">
-  <h3 style="color:#312e81;margin-bottom:6px;">
-    Gemini Historical Trend Report
-    <span class="badge" style="background:#e0e7ff;color:#3730a3;margin-left:8px;">{{ latest_trend.direction.replace('_', ' ')|upper }}</span>
-  </h3>
-  <p style="font-weight:700;margin-bottom:6px;">{{ latest_trend.headline }}</p>
-  <p style="margin-top:0;">{{ latest_trend.executive_brief }}</p>
-  {% if latest_trend.key_metrics %}
-  <table>
-    <thead>
-      <tr>
-        <th>Rate Series</th>
-        <th>Prior</th>
-        <th>Current</th>
-        <th>Change / Delta</th>
-        <th>Historical Range</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for m in latest_trend.key_metrics %}
-      <tr>
-        <td><strong>{{ m.rate_name }}</strong></td>
-        <td>{{ m.previous_value }}</td>
-        <td style="font-weight:700;color:#0f4c81;">{{ m.current_value }}</td>
-        <td>{{ m.delta_description }}</td>
-        <td>{{ m.historical_min }} &ndash; {{ m.historical_max }} ({{ m.data_points_analyzed }} pts)</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  {% endif %}
-  {% if latest_trend.historical_observations %}
-  <ul style="margin-top:10px;">
-    {% for obs in latest_trend.historical_observations %}
-    <li>{{ obs }}</li>
-    {% endfor %}
-  </ul>
-  {% endif %}
-  {% if latest_trend.outlook_note %}
-  <p class="muted"><strong>Outlook:</strong> {{ latest_trend.outlook_note }}</p>
-  {% endif %}
-</div>
-{% endif %}
-
+<!-- Executive Brief + Exact Official Wording Side-by-Side -->
+{% if latest %}
 <div class="grid-2">
   <div class="card">
-    <h3>Automated Watch Schedule</h3>
+    <h2 class="section-title">Executive Brief</h2>
+    <p style="margin:0 0 12px;font-size:14px;color:var(--ink-secondary);line-height:1.65;">
+      {{ latest.analysis.executive_summary or "No summary extracted yet." }}
+    </p>
+    {% if latest.analysis.historical_summary %}
+    <div style="background:var(--surface-subtle);border:1px solid var(--border);border-radius:8px;padding:11px 13px;font-size:12.5px;color:var(--ink-secondary);">
+      <strong style="color:var(--ink);">Historical Context:</strong> {{ latest.analysis.historical_summary }}
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="card">
+    <h2 class="section-title">
+      Exact Official Wording
+      {% if latest.analysis.verbatim_verified %}
+        <span class="badge badge-nodot badge-verified">&#10003; Verbatim Verified</span>
+      {% endif %}
+    </h2>
+    {% if latest.analysis.official_announcement_verbatim %}
+      <blockquote class="verbatim-box">{{ latest.analysis.official_announcement_verbatim }}</blockquote>
+      {% if latest.analysis.verbatim_source_url %}
+        <div class="muted">
+          Verified directly from:
+          <a href="{{ latest.analysis.verbatim_source_url }}" target="_blank" rel="noopener noreferrer" class="mono" style="font-size:11.5px;">{{ latest.analysis.verbatim_source_url }} &#8599;</a>
+        </div>
+      {% endif %}
+    {% else %}
+      <div class="empty-state" style="padding:20px;">
+        <p class="muted" style="margin:0;">Click <strong>Re-Analyze Now</strong> above to capture and verify the exact unmodified official agency wording for this portal.</p>
+      </div>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+
+<!-- Gemini Historical Trend Report + Pure-SVG Trend Sparklines -->
+<div class="card trend-card">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px;">
+    <h2 class="section-title" style="margin:0;color:#312e81;">
+      Gemini Historical Trend Intelligence
+      {% if latest_trend %}
+        <span class="badge badge-nodot badge-indigo">{{ latest_trend.direction.replace('_', ' ') }}</span>
+      {% endif %}
+    </h2>
+    <span class="muted">Powered by multi-year records in Supabase <code>rate_history</code></span>
+  </div>
+
+  {% if sparklines %}
+  <div class="sparkline-grid">
+    {% for sp in sparklines %}
+    <div class="sparkline-tile">
+      <div class="sparkline-head">
+        <span class="sparkline-name">{{ sp.name }}</span>
+        <span class="badge badge-nodot" style="background:#f1f5f9;color:{{ sp.color }};border-color:#e2e8f0;">{{ sp.badge }}</span>
+      </div>
+      <svg viewBox="0 0 280 74" width="100%" height="74" role="img" aria-label="Historical trend for {{ sp.name }}">
+        <polygon points="{{ sp.area_points }}" fill="{{ sp.color }}" fill-opacity="0.10"/>
+        <polyline points="{{ sp.polyline }}" fill="none" stroke="{{ sp.color }}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+        {% for pt in sp.coords %}
+          <circle cx="{{ pt.x }}" cy="{{ pt.y }}" r="3.6" fill="#ffffff" stroke="{{ sp.color }}" stroke-width="2">
+            <title>{{ pt.label }}: {{ pt.display }}</title>
+          </circle>
+        {% endfor %}
+      </svg>
+      <div class="sparkline-foot">
+        <span>{{ sp.first_label }}: {{ sp.first_val }}</span>
+        <span>{{ sp.last_label }}: <strong style="color:var(--ink);">{{ sp.last_val }}</strong></span>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {% if latest_trend %}
+    <p style="font-size:15px;font-weight:700;color:#1e1b4b;margin:8px 0 6px;">{{ latest_trend.headline }}</p>
+    <p style="margin:0 0 14px;font-size:13.5px;color:var(--ink-secondary);line-height:1.6;">{{ latest_trend.executive_brief }}</p>
+    {% if latest_trend.key_metrics %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Rate Series</th>
+            <th>Prior</th>
+            <th>Current</th>
+            <th>Change / Delta</th>
+            <th>Historical Range</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for m in latest_trend.key_metrics %}
+          <tr>
+            <td><strong>{{ m.rate_name }}</strong></td>
+            <td class="mono">{{ m.previous_value }}</td>
+            <td class="mono" style="font-weight:700;color:var(--brand-700);">{{ m.current_value }}</td>
+            <td>{{ m.delta_description }}</td>
+            <td class="mono">{{ m.historical_min }} &ndash; {{ m.historical_max }} <span class="muted">({{ m.data_points_analyzed }} pts)</span></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+    {% if latest_trend.historical_observations %}
+    <ul style="margin:12px 0 8px;padding-left:20px;font-size:13px;color:var(--ink-secondary);line-height:1.6;">
+      {% for obs in latest_trend.historical_observations %}
+      <li>{{ obs }}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% if latest_trend.outlook_note %}
+    <div style="margin-top:10px;padding:10px 13px;background:#eef2ff;border-radius:8px;font-size:12.5px;color:#312e81;">
+      <strong>Outlook &amp; Next Cycle:</strong> {{ latest_trend.outlook_note }}
+    </div>
+    {% endif %}
+  {% else %}
+    <p class="muted" style="margin:6px 0 0;">
+      No trend report generated yet. Trend reports generate automatically whenever rates update — or click <strong>Generate Trend Report</strong> above to run one immediately on the {{ rate_history|length }} stored historical record(s).
+    </p>
+  {% endif %}
+</div>
+
+<!-- Watch Schedule + Alert Subscribers -->
+<div class="grid-2">
+  <div class="card">
+    <h3 class="section-title">Automated Watch-Window Schedule</h3>
     <table>
-      <tr><th>Schedule Type</th><td>{{ site.schedule_type.value }} ({{ site.recurrence.value }})</td></tr>
-      <tr><th>Watch Window</th><td>{% if site.watch_window_start %}{{ site.watch_window_start }} &rarr; {{ site.watch_window_end }}{% else %}Event-driven / every {{ site.periodic_check_days }} days{% endif %}</td></tr>
-      <tr><th>Next Due Check</th><td><strong>{{ site.next_check_at or "Pending" }}</strong></td></tr>
-      <tr><th>Confidence</th><td>{{ site.schedule_confidence }}</td></tr>
-      <tr><th>Evidence / Reasoning</th><td>{{ site.schedule_reasoning or "-" }}</td></tr>
-      <tr><th>Last Checked (UTC)</th><td>{{ site.last_checked_at or "Never" }}</td></tr>
+      <tr><th style="width:36%;">Schedule Mode</th><td><code>{{ site.schedule_type.value }}</code> &bull; {{ site.recurrence.value.replace('_', ' ') }}</td></tr>
+      <tr><th>Active Watch Window</th><td class="mono">{% if site.watch_window_start %}{{ site.watch_window_start }} &rarr; {{ site.watch_window_end }}{% else %}Event-driven / every {{ site.periodic_check_days }} days{% endif %}</td></tr>
+      <tr><th>Next Due Check</th><td class="mono" style="font-weight:700;color:var(--brand-700);">{{ site.next_check_at or "Pending" }}</td></tr>
+      <tr><th>Confidence</th><td>{{ site.schedule_confidence|title }}</td></tr>
+      <tr><th>Schedule Evidence</th><td style="font-size:12.5px;color:var(--ink-secondary);">{{ site.schedule_reasoning or "-" }}</td></tr>
+      <tr><th>Last Checked (UTC)</th><td class="mono muted">{{ site.last_checked_at or "Never" }}</td></tr>
     </table>
   </div>
 
   <div class="card">
-    <h3>Alert Subscribers</h3>
+    <h3 class="section-title">Email Alert Subscribers</h3>
+    <p class="muted" style="margin-top:0;">Subscribers receive the Executive Brief, Exact Official Wording, and Gemini Historical Trend Report automatically whenever rates change.</p>
     {% if site.subscribers %}
-    <table>
-      <tbody>
+      <div style="margin-bottom:14px;">
         {% for email in site.subscribers %}
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;border:1px solid var(--border);border-radius:8px;margin-bottom:6px;background:var(--surface-subtle);">
+          <span style="font-size:13px;font-weight:500;">{{ email }}</span>
+          <form class="inline-form" method="post" action="/sites/{{ site.id }}/subscribers/remove">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="email" value="{{ email }}">
+            <button type="submit" class="btn-outline btn-xs">Remove</button>
+          </form>
+        </div>
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="empty-state" style="padding:18px;margin-bottom:14px;">
+        <span class="muted">No alert recipients attached yet.</span>
+      </div>
+    {% endif %}
+    <form method="post" action="/sites/{{ site.id }}/subscribers/add" style="display:flex;gap:8px;">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="email" name="email" required placeholder="compliance@company.com">
+      <button type="submit" class="btn-sm">Add Recipient</button>
+    </form>
+  </div>
+</div>
+
+<!-- Detailed Extracted Rates Table -->
+<div class="card">
+  <h3 class="section-title">Complete Extracted Rate Breakdown ({{ latest.analysis.rates|length if latest else 0 }})</h3>
+  {% if latest and latest.analysis.rates %}
+  <div class="table-wrap">
+    <table>
+      <thead>
         <tr>
-          <td>{{ email }}</td>
-          <td style="text-align:right;">
-            <form class="inline-form" method="post" action="/sites/{{ site.id }}/subscribers/remove">
-              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-              <input type="hidden" name="email" value="{{ email }}">
-              <button type="submit" class="btn-secondary btn-sm">Remove</button>
-            </form>
+          <th>Rate / Surcharge Name</th>
+          <th>Published Value</th>
+          <th>Effective Period</th>
+          <th>Applies To</th>
+          <th>Exact Excerpt, Notes &amp; Source</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in latest.analysis.rates %}
+        <tr>
+          <td><strong>{{ r.rate_name }}</strong></td>
+          <td class="mono" style="font-weight:700;color:var(--brand-700);">{{ r.rate_value }}</td>
+          <td class="mono" style="white-space:nowrap;">{{ r.effective_start or "N/A" }}{% if r.effective_end %}<br>&rarr; {{ r.effective_end }}{% endif %}</td>
+          <td style="font-size:12.5px;color:var(--ink-secondary);">{{ r.applies_to or "-" }}</td>
+          <td>
+            {% if r.verbatim_excerpt %}
+              <div style="font-family:var(--serif);font-size:12.5px;background:#f8fafc;padding:6px 10px;border-left:3px solid #334155;border-radius:4px;margin-bottom:6px;color:#0f172a;">&ldquo;{{ r.verbatim_excerpt }}&rdquo;</div>
+            {% endif %}
+            <div style="font-size:12.5px;color:var(--ink-secondary);">{{ r.notes }}</div>
+            {% if r.source_url %}<div style="margin-top:4px;"><a href="{{ r.source_url }}" target="_blank" rel="noopener noreferrer" style="font-size:12px;">Official source &#8599;</a></div>{% endif %}
           </td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
-    {% else %}
-    <p class="muted">No email subscribers attached to this site yet.</p>
-    {% endif %}
-    <form method="post" action="/sites/{{ site.id }}/subscribers/add" style="margin-top:12px;display:flex;gap:8px;">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <input type="email" name="email" required placeholder="Add subscriber email">
-      <button type="submit" class="btn-sm">Add</button>
-    </form>
   </div>
-</div>
-
-<div class="card">
-  <h3>Extracted Current Rates ({{ latest.analysis.rates|length if latest else 0 }})</h3>
-  {% if latest and latest.analysis.rates %}
-  <table>
-    <thead>
-      <tr>
-        <th>Rate / Surcharge Name</th>
-        <th>Value</th>
-        <th>Effective Period</th>
-        <th>Applies To</th>
-        <th>Exact Excerpt &amp; Notes</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for r in latest.analysis.rates %}
-      <tr>
-        <td><strong>{{ r.rate_name }}</strong></td>
-        <td style="font-weight:700;color:#0f4c81;">{{ r.rate_value }}</td>
-        <td>{{ r.effective_start or "N/A" }}{% if r.effective_end %} &rarr; {{ r.effective_end }}{% endif %}</td>
-        <td>{{ r.applies_to or "-" }}</td>
-        <td>
-          {% if r.verbatim_excerpt %}<div style="font-family:Georgia,serif;font-size:12px;background:#f8fafc;padding:4px 8px;border-left:3px solid #64748b;margin-bottom:4px;">&ldquo;{{ r.verbatim_excerpt }}&rdquo;</div>{% endif %}
-          <div>{{ r.notes }}</div>
-          {% if r.source_url %}<div><a href="{{ r.source_url }}" target="_blank" rel="noopener noreferrer">Official source</a></div>{% endif %}
-        </td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  {% if latest.analysis.historical_summary %}
-  <p class="muted" style="margin-top:12px;"><strong>Historical Context:</strong> {{ latest.analysis.historical_summary }}</p>
-  {% endif %}
   {% else %}
-  <p class="muted">No rates extracted yet.</p>
+    <p class="muted">No rates extracted yet.</p>
   {% endif %}
 </div>
 
-<div class="card">
-  <h3>Stored Historical Rate Records ({{ rate_history|length }})</h3>
-  {% if rate_history %}
-  <table>
-    <thead>
-      <tr>
-        <th>Effective Start</th>
-        <th>Rate Name</th>
-        <th>Value</th>
-        <th>Type</th>
-        <th>Captured (UTC)</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for h in rate_history[:30] %}
-      <tr>
-        <td>{{ h.effective_start or "-" }}</td>
-        <td><strong>{{ h.rate_name }}</strong></td>
-        <td>{{ h.rate_value }}</td>
-        <td><span class="muted">{{ "Archive Backfill" if h.is_historical_backfill else "Live Snapshot" }}</span></td>
-        <td class="muted">{{ h.captured_at[:19] }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  {% else %}
-  <p class="muted">No historical records stored yet.</p>
-  {% endif %}
-</div>
+<!-- Stored Historical Time-Series & Events -->
+<div class="grid-2">
+  <div class="card">
+    <h3 class="section-title">Stored Historical Rate Series ({{ rate_history|length }})</h3>
+    {% if rate_history %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Effective</th>
+            <th>Rate Name</th>
+            <th>Value</th>
+            <th>Source</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for h in rate_history[:30] %}
+          <tr>
+            <td class="mono" style="white-space:nowrap;">{{ h.effective_start or "-" }}</td>
+            <td style="font-size:12.5px;"><strong>{{ h.rate_name }}</strong></td>
+            <td class="mono" style="font-weight:700;color:var(--brand-700);">{{ h.rate_value }}</td>
+            <td><span class="muted">{{ "Archive" if h.is_historical_backfill else "Snapshot" }}</span></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <p class="muted">No historical records stored yet.</p>
+    {% endif %}
+  </div>
 
-<div class="card">
-  <h3>Change &amp; Notification History</h3>
-  {% if events %}
-  <table>
-    <thead><tr><th>Detected (UTC)</th><th>Category</th><th>Summary &amp; Verbatim</th><th>Email Status</th></tr></thead>
-    <tbody>
-      {% for ev in events %}
-      <tr>
-        <td class="muted">{{ ev.detected_at[:19] }}</td>
-        <td><code>{{ ev.category }}</code></td>
-        <td>
-          <div><strong>{{ ev.summary }}</strong></div>
-          {% if ev.exact_verbatim_wording %}
-          <div class="muted" style="margin-top:4px;font-family:Georgia,serif;">&ldquo;{{ ev.exact_verbatim_wording[:260] }}{% if ev.exact_verbatim_wording|length > 260 %}&hellip;{% endif %}&rdquo;</div>
-          {% endif %}
-        </td>
-        <td class="muted">{{ "Sent" if ev.notified else "Preview/Pending" }} &mdash; {{ ev.notification_details }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  {% else %}
-  <p class="muted">No change events yet.</p>
-  {% endif %}
+  <div class="card">
+    <h3 class="section-title">Change &amp; Notification Log</h3>
+    {% if events %}
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Detected (UTC)</th><th>Category &amp; Brief</th><th>Email</th></tr></thead>
+        <tbody>
+          {% for ev in events %}
+          <tr>
+            <td class="muted mono" style="white-space:nowrap;">{{ ev.detected_at[:16].replace('T', ' ') }}</td>
+            <td>
+              <div style="margin-bottom:3px;"><code>{{ ev.category }}</code></div>
+              <div style="font-size:12.5px;color:var(--ink-secondary);">{{ ev.summary }}</div>
+              {% if ev.exact_verbatim_wording %}
+              <div style="margin-top:5px;font-family:var(--serif);font-size:12px;color:var(--muted);">&ldquo;{{ ev.exact_verbatim_wording[:220] }}{% if ev.exact_verbatim_wording|length > 220 %}&hellip;{% endif %}&rdquo;</div>
+              {% endif %}
+            </td>
+            <td class="muted">{{ "Sent" if ev.notified else "Preview/None" }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <p class="muted">No change events yet.</p>
+    {% endif %}
+  </div>
 </div>
 {% endblock %}

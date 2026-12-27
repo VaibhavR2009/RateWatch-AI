@@ -1,157 +1,251 @@
 {% extends "base.html" %}
 {% block title %}Dashboard — RateWatch AI{% endblock %}
 {% block content %}
-{% if msg %}<div class="alert alert-ok">{{ msg }}</div>{% endif %}
-{% if err %}<div class="alert alert-err">{{ err }}</div>{% endif %}
+{% if msg %}<div class="alert alert-ok">&#10003; {{ msg }}</div>{% endif %}
+{% if err %}<div class="alert alert-err">&#9888; {{ err }}</div>{% endif %}
 
-<div class="stats">
-  <div class="stat">
-    <div class="label">Monitored Sites</div>
-    <div class="value">{{ site_cards|length }}</div>
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Regulatory Monitoring Overview</h1>
+    <p class="page-subtitle">Autonomous tracking of state insurance surcharges, guaranty assessments, and statutory posting windows.</p>
   </div>
-  <div class="stat">
-    <div class="label">Free-Tier API Today</div>
-    <div class="value">{{ usage.requests }} / {{ max_rpd }}</div>
+  <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+    <form method="post" action="/run-due" class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+        Run Due Checks Now
+      </button>
+    </form>
   </div>
-  <div class="stat">
-    <div class="label">SMTP Delivery</div>
-    <div class="value" style="font-size:16px;">{{ "Live SMTP" if smtp_enabled else "Outbox Preview" }}</div>
+</div>
+
+<!-- Executive KPI Strip -->
+<div class="kpi-grid">
+  <div class="kpi">
+    <div class="kpi-top">
+      <span class="kpi-label">Monitored Programs</span>
+      <span class="badge badge-nodot badge-indigo">{{ site_cards|length }} Active</span>
+    </div>
+    <div class="kpi-value">{{ site_cards|length }}</div>
+    <div class="kpi-meta">
+      {{ dormant_count }} dormant &bull; {{ watching_count }} watching &bull; {{ periodic_count }} periodic{% if attention_count %} &bull; <strong style="color:var(--err-ink);">{{ attention_count }} pending/err</strong>{% endif %}
+    </div>
   </div>
-  <div class="stat">
-    <div class="label">Actions</div>
-    <div style="margin-top:6px;">
-      <form method="post" action="/run-due" class="inline-form">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <button type="submit" class="btn-sm">Run Due Checks Now</button>
-      </form>
+
+  <div class="kpi">
+    <div class="kpi-top">
+      <span class="kpi-label">Next Scheduled Wakeup</span>
+      <span class="badge badge-DORMANT">Auto</span>
+    </div>
+    <div class="kpi-value" style="font-size:21px;">
+      {% if next_upcoming %}{{ next_upcoming[0] }}{% else %}None Scheduled{% endif %}
+    </div>
+    <div class="kpi-meta">
+      {% if next_upcoming %}{{ next_upcoming[1] }}{% else %}Add a website below to begin{% endif %}
+    </div>
+  </div>
+
+  <div class="kpi">
+    <div class="kpi-top">
+      <span class="kpi-label">Free-Tier Gemini Quota</span>
+      <span class="mono muted">{{ quota_pct }}%</span>
+    </div>
+    <div class="kpi-value" style="font-size:21px;">{{ usage.requests }} <span style="font-size:14px;font-weight:500;color:var(--muted);">/ {{ max_rpd }} calls</span></div>
+    <div class="progress-track"><div class="progress-fill" style="width: {{ quota_pct }}%;"></div></div>
+    <div class="kpi-meta">Today UTC &bull; $0.00 Free Tier</div>
+  </div>
+
+  <div class="kpi">
+    <div class="kpi-top">
+      <span class="kpi-label">Email Alert Delivery</span>
+      {% if smtp_enabled %}
+        <span class="badge badge-PERIODIC">Live SMTP</span>
+      {% else %}
+        <span class="badge badge-WATCHING">Outbox Preview</span>
+      {% endif %}
+    </div>
+    <div class="kpi-value" style="font-size:19px;">{{ "SMTP Enabled" if smtp_enabled else "Local Preview" }}</div>
+    <div class="kpi-meta">
+      {% if smtp_enabled %}Brief + verbatim wording + trends emailed automatically{% else %}Enable SMTP in <code>.env</code>; previews saved in <code>data/outbox/</code>{% endif %}
     </div>
   </div>
 </div>
 
+<!-- Add New Regulatory Websites Panel -->
 <div class="card">
-  <h3>Add Regulatory Website(s) &amp; Notification Email</h3>
-  <p class="muted">Enter one or many official HTTPS URLs (one per line) plus your email. RateWatch AI immediately discovers current rates &amp; posting dates, then monitors automatically.</p>
-  <form method="post" action="/sites/add">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <div class="grid-2">
-      <div>
-        <label for="urls_text">Official Website URL(s) — one per line</label>
-        <textarea id="urls_text" name="urls_text" rows="4" required placeholder="https://erd.dli.mt.gov/work-comp-regulations/insurance-compliance/work-comp-surcharges/&#10;https://labor.mo.gov/dwc/employers/sif-surcharge&#10;https://fwciga.org/assessments/"></textarea>
-      </div>
-      <div>
-        <label for="emails_text">Alert Recipient Email(s) — comma-separated</label>
-        <input type="text" id="emails_text" name="emails_text" placeholder="compliance@company.com">
-        <label for="display_name">Optional Friendly Name (single URL only)</label>
-        <input type="text" id="display_name" name="display_name" placeholder="e.g., Montana Work Comp Surcharges">
-        <div style="margin-top: 14px;">
-          <button type="submit">Add &amp; Start AI Discovery</button>
+  <details class="panel-toggle" {% if not site_cards %}open{% endif %}>
+    <summary>
+      <span style="display:inline-flex;align-items:center;gap:8px;">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#2563eb" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+        Add Regulatory Website(s) &amp; Alert Subscribers
+      </span>
+      <span class="chevron-hint">Toggle form &darr;</span>
+    </summary>
+    <p class="muted" style="margin-top:0;margin-bottom:12px;">
+      Paste one or many official HTTPS URLs (one per line) and recipient email(s). RateWatch AI navigates the pages &amp; linked PDFs, extracts rates + exact official wording + historical archives, and schedules itself automatically.
+    </p>
+    <form method="post" action="/sites/add">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="grid-2">
+        <div>
+          <label for="urls_text">Official Website URL(s) &mdash; one HTTPS URL per line</label>
+          <textarea id="urls_text" name="urls_text" rows="4" required placeholder="https://erd.dli.mt.gov/work-comp-regulations/insurance-compliance/work-comp-surcharges/&#10;https://labor.mo.gov/dwc/employers/sif-surcharge&#10;https://fwciga.org/assessments/"></textarea>
+        </div>
+        <div>
+          <label for="emails_text">Alert Recipient Email(s) &mdash; comma-separated</label>
+          <input type="text" id="emails_text" name="emails_text" placeholder="compliance@company.com, actuarial@company.com">
+          <label for="display_name">Optional Friendly Name (when adding a single URL)</label>
+          <input type="text" id="display_name" name="display_name" placeholder="e.g., Montana Workers' Comp Surcharges">
+          <div style="margin-top: 14px;">
+            <button type="submit">Add &amp; Launch AI Discovery</button>
+          </div>
         </div>
       </div>
-    </div>
-  </form>
+    </form>
+  </details>
 </div>
 
+<!-- Monitored Websites Table -->
 <div class="card">
-  <h3>Monitored Websites</h3>
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:8px;">
+    <h2 class="section-title" style="margin:0;">Monitored Regulatory Portals</h2>
+    <span class="muted">Dormant portals consume 0 HTTP requests &amp; 0 Gemini calls until their posting window opens.</span>
+  </div>
+
   {% if not site_cards %}
-  <p class="muted">No websites added yet. Paste your URLs above to kick off automatic discovery.</p>
+  <div class="empty-state">
+    <p style="margin:0 0 6px;font-weight:600;color:var(--ink);">No regulatory websites monitored yet</p>
+    <p class="muted" style="margin:0;">Add one or more official HTTPS URLs in the panel above to kick off autonomous discovery.</p>
+  </div>
   {% else %}
-  <table>
-    <thead>
-      <tr>
-        <th>Program / Agency</th>
-        <th>State</th>
-        <th>Current Rates</th>
-        <th>Next Check / Window</th>
-        <th>Subscribers</th>
-        <th></th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for item in site_cards %}
-      {% set s = item.site %}
-      {% set snap = item.snapshot %}
-      <tr>
-        <td>
-          <strong><a href="/sites/{{ s.id }}">{{ s.display_name or s.url }}</a></strong><br>
-          <span class="muted">{{ s.url }}</span>
-          {% if s.last_error %}<br><span style="color:#991b1b;font-size:12px;">Last error: {{ s.last_error }}</span>{% endif %}
-        </td>
-        <td><span class="badge badge-{{ s.state.value }}">{{ s.state.value }}</span></td>
-        <td>
-          {% if snap and snap.analysis.rates %}
-            {% for r in snap.analysis.rates[:3] %}
-              <div><strong>{{ r.rate_name }}:</strong> {{ r.rate_value }} <span class="muted">({{ r.effective_start or "current" }})</span></div>
-            {% endfor %}
-            {% if snap.analysis.rates|length > 3 %}
-              <div class="muted">+ {{ snap.analysis.rates|length - 3 }} more&hellip;</div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th style="min-width:250px;">Program &amp; Agency</th>
+          <th>Status</th>
+          <th style="min-width:270px;">Current Extracted Rates</th>
+          <th style="min-width:175px;">Next Check &amp; Window</th>
+          <th>Subscribers</th>
+          <th style="text-align:right;">Dossier</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in site_cards %}
+        {% set s = item.site %}
+        {% set snap = item.snapshot %}
+        <tr>
+          <td>
+            <div style="margin-bottom:3px;">
+              {% if s.jurisdiction %}<span class="jur-pill">{{ s.jurisdiction }}</span>{% endif %}
+              <a href="/sites/{{ s.id }}" style="font-weight:700;color:var(--ink);font-size:13.5px;">{{ s.program_name or s.display_name or s.url }}</a>
+            </div>
+            <div class="muted">{{ s.entity_name or s.display_name }}</div>
+            <div class="muted mono" style="font-size:11px;margin-top:2px;word-break:break-all;">{{ s.url }}</div>
+            {% if s.last_error %}
+              <div style="color:var(--err-ink);font-size:11.5px;margin-top:4px;font-weight:600;">&#9888; {{ s.last_error[:140] }}</div>
             {% endif %}
-          {% elif snap %}
-            <span class="muted">{{ snap.analysis.assessment_status.value }}</span>
-          {% else %}
-            <span class="muted">Pending initial AI analysis&hellip;</span>
-          {% endif %}
-        </td>
-        <td>
-          <strong>{{ s.next_check_at or "Pending" }}</strong><br>
-          {% if s.watch_window_start %}
-            <span class="muted">Window: {{ s.watch_window_start }} &rarr; {{ s.watch_window_end }}</span>
-          {% else %}
-            <span class="muted">Every {{ s.periodic_check_days }}d (zero-LLM hash check)</span>
-          {% endif %}
-        </td>
-        <td>
-          {% for email in s.subscribers %}
-            <div>{{ email }}</div>
-          {% else %}
-            <span class="muted">None</span>
-          {% endfor %}
-        </td>
-        <td><a class="btn btn-sm" href="/sites/{{ s.id }}">Inspect</a></td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
+          </td>
+          <td>
+            <span class="badge badge-{{ s.state.value }}">{{ s.state.value.replace('_', ' ') }}</span>
+            {% if snap and snap.analysis.verbatim_verified %}
+              <div style="margin-top:6px;"><span class="badge badge-nodot badge-verified" style="font-size:10px;">&#10003; Verbatim</span></div>
+            {% endif %}
+          </td>
+          <td>
+            {% if snap and snap.analysis.rates %}
+              {% for r in snap.analysis.rates[:4] %}
+                <div class="rate-chip">
+                  <span style="color:var(--ink-secondary);">{{ r.rate_name[:34] }}{% if r.rate_name|length > 34 %}&hellip;{% endif %}</span>
+                  <span class="rate-chip-val">{{ r.rate_value }}</span>
+                </div>
+              {% endfor %}
+              {% if snap.analysis.rates|length > 4 %}
+                <div class="muted" style="margin-top:3px;">+ {{ snap.analysis.rates|length - 4 }} additional rate(s)</div>
+              {% endif %}
+            {% elif snap %}
+              <span class="muted">{{ snap.analysis.assessment_status.value }}</span>
+            {% else %}
+              <span class="muted">Pending initial AI discovery&hellip;</span>
+            {% endif %}
+          </td>
+          <td>
+            <div class="mono" style="font-weight:700;color:var(--ink);font-size:13px;">{{ s.next_check_at or "Pending" }}</div>
+            {% if s.watch_window_start %}
+              <div class="muted" style="margin-top:2px;">Window: <span class="mono">{{ s.watch_window_start }}</span> &rarr; <span class="mono">{{ s.watch_window_end }}</span></div>
+            {% else %}
+              <div class="muted" style="margin-top:2px;">Every {{ s.periodic_check_days }}d (hash-first)</div>
+            {% endif %}
+            <div class="muted" style="margin-top:2px;">Confidence: {{ s.schedule_confidence }}</div>
+          </td>
+          <td>
+            {% for email in s.subscribers %}
+              <div class="sub-pill">{{ email }}</div>
+            {% else %}
+              <span class="muted">None attached</span>
+            {% endfor %}
+          </td>
+          <td style="text-align:right;">
+            <a class="btn btn-outline btn-sm" href="/sites/{{ s.id }}">Inspect &rarr;</a>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
   {% endif %}
 </div>
 
+<!-- Activity & Audit Split Grid -->
 <div class="grid-2">
   <div class="card">
-    <h3>Recent Discoveries &amp; Rate Changes</h3>
+    <h3 class="section-title">Recent Discoveries &amp; Rate Updates</h3>
     {% if not recent_events %}
       <p class="muted">No events recorded yet.</p>
     {% else %}
-      <table>
-        <thead><tr><th>Time (UTC)</th><th>Site</th><th>Event</th></tr></thead>
-        <tbody>
-          {% for ev in recent_events %}
-          <tr>
-            <td class="muted">{{ ev.detected_at[:19] }}</td>
-            <td><a href="/sites/{{ ev.site_id }}">#{{ ev.site_id }}</a></td>
-            <td><strong>{{ ev.category }}</strong>: {{ ev.summary[:160] }}</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Detected (UTC)</th><th>Site</th><th>Brief</th></tr></thead>
+          <tbody>
+            {% for ev in recent_events %}
+            <tr>
+              <td class="muted mono" style="white-space:nowrap;">{{ ev.detected_at[:16].replace('T', ' ') }}</td>
+              <td><a href="/sites/{{ ev.site_id }}" class="mono" style="font-weight:700;">#{{ ev.site_id }}</a></td>
+              <td>
+                <div style="margin-bottom:3px;"><code>{{ ev.category }}</code></div>
+                <div style="font-size:12.5px;color:var(--ink-secondary);">{{ ev.summary[:165] }}{% if ev.summary|length > 165 %}&hellip;{% endif %}</div>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
     {% endif %}
   </div>
+
   <div class="card">
-    <h3>Security &amp; Operations Audit Log</h3>
+    <h3 class="section-title">Security &amp; Operations Audit Trail</h3>
     {% if not audit_logs %}
       <p class="muted">No audit entries yet.</p>
     {% else %}
-      <table>
-        <thead><tr><th>Time (UTC)</th><th>Type</th><th>Message</th></tr></thead>
-        <tbody>
-          {% for log in audit_logs %}
-          <tr>
-            <td class="muted">{{ log.created_at[:19] }}</td>
-            <td><code>{{ log.event_type }}</code></td>
-            <td>{{ log.message[:140] }}</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Time (UTC)</th><th>Actor</th><th>Event</th></tr></thead>
+          <tbody>
+            {% for log in audit_logs %}
+            <tr>
+              <td class="muted mono" style="white-space:nowrap;">{{ log.created_at[:16].replace('T', ' ') }}</td>
+              <td class="muted">{{ log.actor_email or "system" }}</td>
+              <td>
+                <div><code>{{ log.event_type }}</code></div>
+                <div class="muted" style="margin-top:2px;">{{ log.message[:130] }}{% if log.message|length > 130 %}&hellip;{% endif %}</div>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
     {% endif %}
   </div>
 </div>
