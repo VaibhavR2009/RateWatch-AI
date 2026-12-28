@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, SecretStr, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 
 def get_project_root() -> Path:
@@ -38,6 +38,37 @@ def resolve_env_file() -> Path:
     return root_env
 
 
+def _is_blank(val: object) -> bool:
+    if val is None:
+        return True
+    if isinstance(val, str):
+        return val.strip() == ""
+    if isinstance(val, SecretStr):
+        return val.get_secret_value().strip() == ""
+    return False
+
+
+class _NonEmptyDotEnvSource(PydanticBaseSettingsSource):
+    """Prioritizes non-empty .env entries over stale IDE/shell environment variables.
+
+    Blank entries in .env (e.g. `SMTP_PASSWORD=`) still fall through to `os.environ`.
+    """
+
+    def __init__(self, settings_cls: type[BaseSettings], inner: PydanticBaseSettingsSource) -> None:
+        super().__init__(settings_cls)
+        self._inner = inner
+
+    def get_field_value(self, field, field_name: str):
+        val, key, is_complex = self._inner.get_field_value(field, field_name)
+        if _is_blank(val):
+            return None, key, is_complex
+        return val, key, is_complex
+
+    def __call__(self) -> dict:
+        raw = self._inner()
+        return {k: v for k, v in raw.items() if not _is_blank(v)}
+
+
 class Settings(BaseSettings):
     """Application settings loaded from environment variables and optional .env file."""
 
@@ -47,6 +78,22 @@ class Settings(BaseSettings):
         extra="ignore",
         case_sensitive=False,
     )
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return (
+            init_settings,
+            _NonEmptyDotEnvSource(settings_cls, dotenv_settings),
+            env_settings,
+            file_secret_settings,
+        )
 
     # --- Gemini API (Free Tier) ---
     gemini_api_key: SecretStr = Field(default=SecretStr(""))

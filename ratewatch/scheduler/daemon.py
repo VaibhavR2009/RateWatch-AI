@@ -103,9 +103,10 @@ async def run_daemon(settings: Settings, db: StorageBackend, *, with_web_ui: boo
 
     if with_web_ui:
         import uvicorn
-        from ratewatch.web.app import create_app
+        from ratewatch.web.app import assert_port_available, create_app
 
-        app = create_app(settings=settings, db=db)
+        assert_port_available(settings.web_host, settings.web_port)
+        app = create_app(settings=None)
         config = uvicorn.Config(
             app,
             host=settings.web_host,

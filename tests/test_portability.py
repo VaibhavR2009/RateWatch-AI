@@ -48,3 +48,24 @@ def test_windows_task_script_has_no_hardcoded_user_paths(tmp_path: Path) -> None
     assert "$PSScriptRoot" in script
     assert "C:\\Users\\" not in script
     assert os.environ.get("USERNAME", "__never__") not in script
+
+
+def test_dotenv_overrides_stale_ide_terminal_env_vars(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """VS Code terminals often cache stale .env values in os.environ; non-empty .env edits must win."""
+    fake_home = tmp_path / "RateWatch-AI"
+    fake_home.mkdir()
+    (fake_home / ".env").write_text(
+        "SMTP_ENABLED=true\nSMTP_HOST=smtp.gmail.com\nSMTP_PASSWORD=\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("RATEWATCH_HOME", str(fake_home))
+    monkeypatch.delenv("RATEWATCH_ENV_FILE", raising=False)
+    monkeypatch.setenv("SMTP_ENABLED", "false")
+    monkeypatch.setenv("SMTP_PASSWORD", "os-vault-secret")
+    reset_settings_cache()
+    try:
+        s = get_settings()
+        assert s.smtp_enabled is True
+        assert s.smtp_password.get_secret_value() == "os-vault-secret"
+    finally:
+        reset_settings_cache()

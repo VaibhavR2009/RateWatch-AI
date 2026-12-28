@@ -458,7 +458,7 @@
     details.panel-toggle[open] summary { margin-bottom: 14px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
     .chevron-hint { font-size: 12px; font-weight: 600; color: var(--brand-600); }
 
-    details.danger-menu { position: relative; display: inline-block; }
+    details.danger-menu, details.action-menu { position: relative; display: inline-block; }
     details.danger-menu summary {
       list-style: none;
       cursor: pointer;
@@ -470,19 +470,36 @@
       color: var(--err-ink);
       background: var(--err-bg);
     }
-    details.danger-menu summary::-webkit-details-marker { display: none; }
-    .danger-popover {
+    details.action-menu summary {
+      list-style: none;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      border-radius: 6px;
+      border: 1px solid var(--ok-border);
+      color: var(--ok-ink);
+      background: var(--ok-bg);
+    }
+    details.action-menu summary:hover { background: #d1fae5; }
+    details.danger-menu summary::-webkit-details-marker,
+    details.action-menu summary::-webkit-details-marker { display: none; }
+    .danger-popover, .action-popover {
       position: absolute;
       right: 0;
       top: calc(100% + 6px);
-      width: 240px;
+      width: 280px;
       background: #ffffff;
-      border: 1px solid var(--err-border);
+      border: 1px solid var(--border-strong);
       border-radius: var(--radius-md);
-      padding: 12px;
+      padding: 14px;
       box-shadow: var(--shadow-md);
       z-index: 30;
     }
+    .danger-popover { width: 240px; border-color: var(--err-border); }
 
     .muted { color: var(--muted); font-size: 12px; }
     .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }

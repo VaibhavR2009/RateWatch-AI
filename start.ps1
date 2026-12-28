@@ -67,6 +67,29 @@ if (-not $RateWatchArgs -or $RateWatchArgs.Count -eq 0) {
     $RateWatchArgs = @("daemon", "--with-ui")
 }
 
+# If starting the Web Dashboard, cleanly stop any stale RateWatch python process still holding the port
+$LaunchingWeb = ($RateWatchArgs -contains "ui") -or (($RateWatchArgs -contains "daemon") -and ($RateWatchArgs -contains "--with-ui"))
+if ($LaunchingWeb) {
+    $WebPort = 8765
+    if (Test-Path $EnvFile) {
+        $portLine = Get-Content $EnvFile | Select-String -Pattern "^\s*WEB_PORT\s*=\s*(\d+)" | Select-Object -Last 1
+        if ($portLine) { $WebPort = [int]$portLine.Matches[0].Groups[1].Value }
+    }
+    try {
+        $listeners = Get-NetTCPConnection -LocalPort $WebPort -State Listen -ErrorAction SilentlyContinue
+        foreach ($conn in $listeners) {
+            $proc = Get-CimInstance Win32_Process -Filter "ProcessId = $($conn.OwningProcess)" -ErrorAction SilentlyContinue
+            if ($proc -and $proc.CommandLine -like "*ratewatch*") {
+                Write-Host "[RateWatch AI] Stopping previous RateWatch instance (PID $($conn.OwningProcess)) on port $WebPort..." -ForegroundColor Yellow
+                Stop-Process -Id $conn.OwningProcess -Force -ErrorAction SilentlyContinue
+                Start-Sleep -Milliseconds 400
+            }
+        }
+    } catch {
+        # Fallback cleanly if Get-NetTCPConnection is restricted by VM policy
+    }
+}
+
 Push-Location $ProjectRoot
 try {
     & $VenvPython -m ratewatch @RateWatchArgs

@@ -131,3 +131,34 @@ def test_web_dashboard_auth_csrf_headers_and_ssrf(tmp_path: Path) -> None:
     assert "Verbatim Verified" in detail.text
     assert "<svg viewBox=\"0 0 280 74\"" in detail.text
     assert "0.005441" in detail.text
+    assert "Send Email Now" in detail.text
+
+    # 8. On-demand Send Email Now (single site + full portfolio) enforces CSRF & writes sanitized email
+    bad_email_csrf = client.post(
+        f"/sites/{site.id}/send-email",
+        data={"recipient_email": "me@corp.com", "csrf_token": "bad"},
+    )
+    assert bad_email_csrf.status_code == 403
+
+    ok_site_email = client.post(
+        f"/sites/{site.id}/send-email",
+        data={"recipient_email": "me@corp.com", "csrf_token": csrf},
+    )
+    assert ok_site_email.status_code == 303
+    assert "msg=" in ok_site_email.headers["location"]
+    site_previews = list(settings.outbox_dir.glob(f"*brief_site{site.id}*.html"))
+    assert len(site_previews) == 1
+    brief_html = site_previews[0].read_text(encoding="utf-8")
+    assert "0.005441" in brief_html
+    assert "New rates are posted in April" in brief_html
+    assert "Historical Trend Report" in brief_html
+
+    ok_port_email = client.post(
+        "/send-summary-email",
+        data={"recipient_email": "me@corp.com", "csrf_token": csrf},
+    )
+    assert ok_port_email.status_code == 303
+    assert "msg=" in ok_port_email.headers["location"]
+    port_previews = list(settings.outbox_dir.glob("*portfolio_summary*.html"))
+    assert len(port_previews) == 1
+    assert "Workers&#x27; Comp Surcharges" in port_previews[0].read_text(encoding="utf-8")

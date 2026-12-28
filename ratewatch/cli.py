@@ -182,13 +182,20 @@ def _cmd_migrate_to_supabase(args: argparse.Namespace) -> int:
 
 def _cmd_ui(args: argparse.Namespace) -> int:
     import uvicorn
-    from ratewatch.web.app import create_app
+    from ratewatch.web.app import assert_port_available, create_app
 
     settings = get_settings()
-    app = create_app(settings=settings)
+    assert_port_available(settings.web_host, settings.web_port)
+    app = create_app()
     print("RateWatch AI Local Dashboard (strictly localhost-only):")
-    print(f"  URL:       http://{settings.web_host}:{settings.web_port}")
-    print(f"  Auth Mode: {settings.effective_auth_mode} (invite-only={not settings.allow_public_signup})")
+    print(f"  URL:            http://{settings.web_host}:{settings.web_port}")
+    print(f"  Auth Mode:      {settings.effective_auth_mode} (invite-only={not settings.allow_public_signup})")
+    email_status = (
+        f"LIVE SMTP ({settings.smtp_host}:{settings.smtp_port})"
+        if settings.smtp_enabled
+        else "Preview Mode (SMTP_ENABLED=false)"
+    )
+    print(f"  Email Delivery: {email_status}")
     if settings.effective_auth_mode == "local_token":
         token = settings.get_or_create_ui_token()
         print(f"  Token:     {token}  (stored in data/.ui_token)")
@@ -204,6 +211,12 @@ def _cmd_daemon(args: argparse.Namespace) -> int:
     if args.with_ui:
         print(f"Local Dashboard URL: http://{settings.web_host}:{settings.web_port}")
         print(f"Auth Mode:           {settings.effective_auth_mode}")
+        email_status = (
+            f"LIVE SMTP ({settings.smtp_host}:{settings.smtp_port})"
+            if settings.smtp_enabled
+            else "Preview Mode (SMTP_ENABLED=false)"
+        )
+        print(f"Email Delivery:      {email_status}")
         if settings.effective_auth_mode == "local_token":
             print(f"Local Access Token:  {settings.get_or_create_ui_token()}")
     asyncio.run(run_daemon(settings, db, with_web_ui=args.with_ui))

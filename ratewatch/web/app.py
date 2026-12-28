@@ -7,6 +7,7 @@ import hmac
 import logging
 import re
 import secrets
+import socket
 import time
 from collections import defaultdict
 from dataclasses import dataclass
@@ -19,9 +20,10 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
 from ratewatch.agent.llm import GeminiFreeClient
-from ratewatch.agent.trends import TrendReportAgent
+from ratewatch.agent.trends import TrendReportAgent, build_deterministic_trend_report
 from ratewatch.auth.supabase_auth import AuthError, SupabaseAuthClient
-from ratewatch.config import Settings, get_settings
+from ratewatch.config import Settings, get_settings, reset_settings_cache
+from ratewatch.notifier.email import EmailNotifier
 from ratewatch.scheduler.engine import MonitoringEngine
 from ratewatch.security.files import LockBusyError
 from ratewatch.security.net import SecurityError, validate_url_security
@@ -44,6 +46,23 @@ class _WebSession:
     refresh_token: str = ""
     expires_at: float = 0.0
     created_at: float = 0.0
+
+
+def assert_port_available(host: str, port: int) -> None:
+    """Detect if another server (e.g. a stale Windows process) is already listening on host:port.
+
+    On Windows, uvicorn's SO_REUSEADDR allows a second server to bind the same port silently
+    while browsers keep hitting the older process. Checking with a quick TCP connect prevents this.
+    """
+    check_host = "127.0.0.1" if host.lower() in {"localhost", "127.0.0.1"} else host
+    try:
+        with socket.create_connection((check_host, port), timeout=0.35):
+            raise RuntimeError(
+                f"Port {port} on {check_host} is ALREADY in use by an older running server. "
+                "Stop the previous RateWatch AI process first before starting a new one."
+            )
+    except OSError:
+        return
 
 
 def _sign_value(secret_key: str, value: str) -> str:
@@ -156,12 +175,20 @@ def create_app(
     db: StorageBackend | None = None,
     auth_client: SupabaseAuthClient | None = None,
 ) -> FastAPI:
+    settings_injected = settings is not None
     cfg = settings or get_settings()
     # Explicit `db` (e.g. SQLite in tests or local mode) is preserved; otherwise created dynamically per request
     injected_db = db
     ui_secret = cfg.get_or_create_ui_token()
     effective_auth = cfg.effective_auth_mode
     templates = Jinja2Templates(directory=str(_TEMPLATES_DIR))
+
+    def _active_settings() -> Settings:
+        """Reload .env settings cleanly for SMTP/config changes unless settings were explicitly injected."""
+        if settings_injected:
+            return cfg
+        reset_settings_cache()
+        return get_settings()
 
     supa_auth: SupabaseAuthClient | None = auth_client
     if supa_auth is None and effective_auth == "supabase":
@@ -385,6 +412,7 @@ def create_app(
         next_upcoming = upcoming_dates[0] if upcoming_dates else None
         quota_pct = min(100, int((usage.get("requests", 0) / max(1, cfg.gemini_max_rpd)) * 100))
 
+        live_cfg = _active_settings()
         return templates.TemplateResponse(
             request=request,
             name="dashboard.html",
@@ -400,8 +428,8 @@ def create_app(
                 "next_upcoming": next_upcoming,
                 "quota_pct": quota_pct,
                 "usage": usage,
-                "max_rpd": cfg.gemini_max_rpd,
-                "smtp_enabled": cfg.smtp_enabled,
+                "max_rpd": live_cfg.gemini_max_rpd,
+                "smtp_enabled": live_cfg.smtp_enabled,
                 "recent_events": recent_events,
                 "audit_logs": audit_logs,
                 "msg": msg,
@@ -471,6 +499,45 @@ def create_app(
             url="/?msg=Due-site+check+launched+in+the+background.+Refresh+in+a+few+seconds.",
             status_code=303,
         )
+
+    @app.post("/send-summary-email")
+    async def send_portfolio_summary_now(
+        request: Request,
+        recipient_email: str = Form(""),
+        csrf_token: str = Form(...),
+    ):
+        sess = _require_csrf(request, csrf_token)
+        storage = _storage_for_session(sess)
+        target = recipient_email.strip() or (sess.email if "@" in sess.email else "")
+        try:
+            addr = validate_email_address(target)
+        except ValueError as exc:
+            return RedirectResponse(url=f"/?err={quote_plus(str(exc))}", status_code=303)
+
+        sites = storage.list_sites()
+        if not sites:
+            return RedirectResponse(url="/?err=No+monitored+sites+available+to+email+yet.", status_code=303)
+
+        items = [{"site": s, "snapshot": storage.get_latest_snapshot(s.id)} for s in sites]
+        notifier = EmailNotifier(_active_settings())
+        delivery = notifier.send_portfolio_summary_email(items=items, recipients=[addr])
+        storage.log_audit(
+            "manual_portfolio_email",
+            f"On-demand portfolio summary email ({delivery.mode}) for {addr}: {delivery.details}",
+            actor_email=sess.email,
+        )
+        if delivery.sent:
+            return RedirectResponse(
+                url=f"/?msg={quote_plus(f'Portfolio summary email sent to {addr}.')}",
+                status_code=303,
+            )
+        if delivery.mode == "outbox_preview":
+            fname = delivery.outbox_html_path.name if delivery.outbox_html_path else "data/outbox/"
+            return RedirectResponse(
+                url=f"/?msg={quote_plus(f'Email preview saved to data/outbox/{fname} for {addr} (set SMTP_ENABLED=true in .env to deliver live).')}",
+                status_code=303,
+            )
+        return RedirectResponse(url=f"/?err={quote_plus(delivery.details)}", status_code=303)
 
     @app.get("/sites/{site_id}", response_class=HTMLResponse)
     async def site_detail(request: Request, site_id: int, msg: str = "", err: str = ""):
@@ -554,6 +621,62 @@ def create_app(
         )
         storage.log_audit("trend_report_generated", f"Generated Gemini trend report for site #{site_id}", site_id=site_id, actor_email=sess.email)
         return RedirectResponse(url=f"/sites/{site_id}?msg=Fresh+Gemini+historical+trend+report+generated.", status_code=303)
+
+    @app.post("/sites/{site_id}/send-email")
+    async def send_site_email_now(
+        request: Request,
+        site_id: int,
+        recipient_email: str = Form(""),
+        csrf_token: str = Form(...),
+    ):
+        sess = _require_csrf(request, csrf_token)
+        storage = _storage_for_session(sess)
+        site = storage.get_site(site_id)
+        latest = storage.get_latest_snapshot(site_id)
+        if not site or not latest:
+            return RedirectResponse(
+                url=f"/sites/{site_id}?err=Run+initial+analysis+first+before+sending+an+email.",
+                status_code=303,
+            )
+
+        target = recipient_email.strip() or (sess.email if "@" in sess.email else "")
+        try:
+            addr = validate_email_address(target)
+        except ValueError as exc:
+            return RedirectResponse(url=f"/sites/{site_id}?err={quote_plus(str(exc))}", status_code=303)
+
+        events = storage.list_change_events(site_id, limit=10)
+        trend = next((ev.trend_report for ev in events if ev.trend_report is not None), None)
+        if trend is None:
+            history = storage.list_rate_history(site_id, limit=200)
+            if history:
+                trend = build_deterministic_trend_report(latest.analysis, history, None)
+
+        notifier = EmailNotifier(_active_settings())
+        delivery = notifier.send_current_brief_email(
+            site=site,
+            analysis=latest.analysis,
+            recipients=[addr],
+            trend_report=trend,
+        )
+        storage.log_audit(
+            "manual_site_email",
+            f"On-demand briefing email ({delivery.mode}) for site #{site_id} to {addr}: {delivery.details}",
+            site_id=site_id,
+            actor_email=sess.email,
+        )
+        if delivery.sent:
+            return RedirectResponse(
+                url=f"/sites/{site_id}?msg={quote_plus(f'Current rate briefing sent to {addr}.')}",
+                status_code=303,
+            )
+        if delivery.mode == "outbox_preview":
+            fname = delivery.outbox_html_path.name if delivery.outbox_html_path else "data/outbox/"
+            return RedirectResponse(
+                url=f"/sites/{site_id}?msg={quote_plus(f'Email preview saved to data/outbox/{fname} for {addr} (set SMTP_ENABLED=true in .env to deliver live).')}",
+                status_code=303,
+            )
+        return RedirectResponse(url=f"/sites/{site_id}?err={quote_plus(delivery.details)}", status_code=303)
 
     @app.post("/sites/{site_id}/subscribers/add")
     async def site_add_subscriber(
